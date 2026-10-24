@@ -6,8 +6,9 @@ Documento de trabajo para definir los conceptos base antes de seguir implementan
 - **Propuesto**: hay una propuesta, falta validarla.
 - **Aceptado**: la dirección está confirmada, pero los detalles pueden variar en el futuro o cambiar por decisiones de otros temas.
 - **Decidido**: conclusión acordada, escrita en «Conclusión».
+- **Implementado**: decidido y ya funciona en el código; los detalles se siguen ajustando con el uso.
 
-REFERENCE.md y MIGRATION.md quedan como backlog de ideas, no como guía actual. El código existente es solo una base y puede cambiar por completo, porque no hay datos reales. Al cerrar los temas, se revisa el documento completo para comprobar que todo encaja.
+REFERENCE.md y MIGRATION.md quedan como backlog de ideas, no como guía actual. Ya hay datos reales en producción, así que los cambios de esquema van siempre en migraciones nuevas. Al cerrar los temas, se revisa el documento completo para comprobar que todo encaja.
 
 ---
 
@@ -30,7 +31,7 @@ Principios:
 
 ## 2. Bases técnicas
 
-**Estado:** Decidido
+**Estado:** Implementado
 
 - **Guardar hechos, no estados.** Se guarda «cuándo se terminó» (`finishedAt`) en lugar de `status = done`. El estado se deduce de esa fecha, así que no hay dos datos que puedan contradecirse.
 - **Texto original intacto.** Lo que escribes no se reescribe; las ediciones van aparte.
@@ -48,7 +49,7 @@ Principios:
 
 ## 3. Primitivos: Entries y Collections
 
-**Estado:** Decidido
+**Estado:** Implementado
 
 El sistema tiene dos conceptos base, cada uno con su propia tabla:
 
@@ -99,7 +100,7 @@ Un kind nuevo solo se justifica si necesita **comportamiento**: estados, vistas 
 
 ## 4. Diario (Journal)
 
-**Estado:** Decidido
+**Estado:** Implementado
 
 El diario no es una tabla: es una **vista calculada** de Entries y Records por fecha. Hay muchas notas sueltas, días sin nada y días con muchas.
 
@@ -113,7 +114,7 @@ El diario no es una tabla: es una **vista calculada** de Entries y Records por f
 
 ## 5. Áreas
 
-**Estado:** Decidido
+**Estado:** Implementado
 
 Son **fijas en código**, pensadas para mi uso pero escritas de forma general. Sirven sobre todo para **filtrar y hacer reportes**. Cada área abarca algo claro sin superponerse con otra.
 
@@ -137,7 +138,7 @@ Son **fijas en código**, pensadas para mi uso pero escritas de forma general. S
 
 ## 6. Clasificación personalizable
 
-**Estado:** Decidido
+**Estado:** Implementado
 
 JEV no aprende ni tiene memoria: solo se personaliza con lo que se le envía en cada llamada (`state`, `instructions` y `criteria`). Por eso toda la personalización vive en Wingman.
 
@@ -195,13 +196,13 @@ Candidatas, en una lista todavía abierta que puede cambiar al definir otros tem
 - Las preguntas dependientes de otra respuesta van en una segunda llamada.
 - Pendiente: medir el acierto de JEV en español con ejemplos reales antes de fijar umbrales.
 
-**Conclusión:** JEV responde un catálogo de preguntas puntuales por Entry. El área y el proyecto están confirmados; el resto de la lista sigue abierta.
+**Conclusión:** JEV responde un catálogo de preguntas puntuales por Entry. El área y el proyecto están confirmados; el resto de la lista sigue abierta. Ya están implementadas área, proyecto, contexto, esfuerzo e importancia.
 
 ---
 
 ## 8. Tareas: mostrar pocas y las correctas
 
-**Estado:** Aceptado
+**Estado:** Implementado
 
 El launcher no muestra todas las tareas pendientes, sino unas pocas elegidas según el momento.
 
@@ -229,7 +230,7 @@ El launcher no muestra todas las tareas pendientes, sino unas pocas elegidas seg
 
 ## 9. Modelo de datos: columnas generales y JSONB
 
-**Estado:** Decidido
+**Estado:** Implementado
 
 - **Columnas para todo lo posible, de la forma más general posible.** Las columnas de hechos se llenan solo cuando aplican; las demás quedan vacías porque conceptualmente no ocurrieron.
 - **Columnas generales de Records:** `title`, `subtitle`, `body`, `category`, `rating`, `amount`, `url`, `checked` (sí/no), `occurredAt`, `dueAt`, `archivedAt`, `createdAt` y `updatedAt`. La API siempre devuelve estas propiedades; cada Collection solo describe en `definitions` qué significan para ella. Por ejemplo, en `Movies`: `subtitle` = "Director", `category` = "Genre", `rating` = "My rating", `occurredAt` = "Watched on". La tabla del panel muestra siempre `title` y solo las columnas y campos que la Collection marca en `visible` (por defecto ninguno); ocultar no borra datos. `createdAt` y `updatedAt` también se pueden mostrar, en solo lectura.
@@ -242,7 +243,7 @@ El launcher no muestra todas las tareas pendientes, sino unas pocas elegidas seg
 
 ## 10. Referencias (links)
 
-**Estado:** Decidido
+**Estado:** Implementado
 
 Una sola tabla relaciona cualquier elemento con cualquier otro (Entries, Collections y Records):
 
@@ -273,13 +274,13 @@ links (fromId, toId, fieldId?, note?, createdAt)
 - **Compartir desde Android:** desde cualquier app (Drive, Photos, YouTube, un artículo), «Compartir → Wingman» crea una Entry con la URL.
 - Cada kind define su propio formulario de captura y puede requerir datos además del texto.
 
-**Conclusión:** el kind lo elijo yo; JEV solo agrega atributos.
+**Conclusión:** el kind lo elijo yo; JEV solo agrega atributos. El servidor ya cubre la captura (recibo inmediato, `submissionKey` y clasificación en segundo plano); falta el launcher.
 
 ---
 
 ## 12. API
 
-**Estado:** Decidido
+**Estado:** Implementado
 
 La API es el puente entre el launcher y el sistema: solo expone endpoints útiles para el launcher y se orienta a recursos. Este esbozo es el punto de partida y evolucionará con el uso:
 
@@ -287,13 +288,13 @@ La API es el puente entre el launcher y el sistema: solo expone endpoints útile
 GET/POST  /api/entries                     captura y listado por filtros
 GET/PATCH /api/entries/{id}                detalle y edición
 GET       /api/tasks?view=now              lista corta priorizada
-POST      /api/tasks/{id}/finish | /reopen
+POST      /api/tasks/{id}/finish | /reopen | /postpone | /skip
 GET/POST/DELETE /api/entries/{id}/links
 GET       /api/journal?from&to
 GET       /api/search?q=
 GET       /api/notifications               avisos vigentes (tema 13)
-GET       /api/collections                 (más adelante)
-GET/POST  /api/collections/{id}/records    (más adelante)
+GET       /api/collections
+GET/POST  /api/collections/{id}/records
 ```
 
 El panel administrativo (tema 18) usa sus propias rutas internas.
@@ -304,7 +305,7 @@ El panel administrativo (tema 18) usa sus propias rutas internas.
 
 ## 13. Funcionalidades priorizadas
 
-**Estado:** Aceptado
+**Estado:** Implementado
 
 | Funcionalidad | Decisión |
 | --- | --- |
@@ -322,7 +323,7 @@ El panel administrativo (tema 18) usa sus propias rutas internas.
 
 ## 14. Herramientas deterministas y modelos locales
 
-**Estado:** Aceptado
+**Estado:** Implementado
 
 Se usan solo si aportan y son confiables.
 
@@ -399,7 +400,7 @@ Se piensan cuando el sistema esté más sólido.
 
 ## 18. Panel administrativo
 
-**Estado:** Decidido
+**Estado:** Implementado
 
 Forma parte de la primera versión y tiene dos funciones:
 
@@ -427,7 +428,7 @@ Se hace al cerrar los temas anteriores. Hay que comprobar que kinds, Collections
 
 ## 20. Projects y jerarquía de Entries
 
-**Estado:** Decidido
+**Estado:** Implementado
 
 ### Relación padre (`parentId`)
 
