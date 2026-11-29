@@ -95,23 +95,23 @@ export async function createServer(db: Database, secret: string, development = f
   app.addHook('onSend', async (_request, reply) => {
     reply.header('X-Robots-Tag', 'noindex, nofollow, noarchive');
   });
-  // Station widgets (PhoneBox Custom HTML) run in a sandboxed frame whose origin is "null": they may only read the
-  // launcher API. The bearer token, not CORS, remains the security boundary.
-  const stationRead = (request: FastifyRequest) =>
+  // Station widgets (PhoneBox Custom HTML) run in a sandboxed frame whose origin is "null": they may use the launcher
+  // API, never the panel's /api/admin. The bearer token, not CORS, remains the security boundary.
+  const stationRequest = (request: FastifyRequest) =>
     request.headers.origin === 'null' &&
     request.url.startsWith('/api/') &&
     !request.url.startsWith('/api/admin/');
   app.addHook('onSend', async (request, reply) => {
-    if (stationRead(request) && request.method === 'GET')
+    if (stationRequest(request))
       reply.header('Access-Control-Allow-Origin', 'null').header('Vary', 'Origin');
   });
   app.options('/api/*', async (request, reply) => {
-    if (!stationRead(request)) return reply.code(404).send({ error: { message: 'Not found' } });
+    if (!stationRequest(request)) return reply.code(404).send({ error: { message: 'Not found' } });
     return reply
       .code(204)
       .header('Access-Control-Allow-Origin', 'null')
-      .header('Access-Control-Allow-Methods', 'GET')
-      .header('Access-Control-Allow-Headers', 'Authorization')
+      .header('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE')
+      .header('Access-Control-Allow-Headers', 'Authorization, Content-Type')
       .header('Access-Control-Max-Age', '86400')
       .header('Vary', 'Origin')
       .send();
