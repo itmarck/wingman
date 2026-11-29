@@ -1,16 +1,24 @@
 import { Type } from 'typebox';
 import { type Database, lockForms, type Transaction, transaction } from '../platform/storage.js';
-import { instant, timezoneValid } from './dates.js';
+import { deadline, instant, timezoneValid } from './dates.js';
 import { insertLink } from './links.js';
 import {
+  type Area,
+  areas,
+  type CollectionFilter,
   type CollectionInput,
   type CollectionPatch,
+  type Context,
+  collectionFilterSchema,
   collectionPatchSchema,
   collectionSchema,
+  contexts,
   type Field,
   fieldsValid,
   idSchema,
   Problem,
+  placeFields,
+  placesCollectionId,
   type RecordInput,
   type RecordPatch,
   recordPatchSchema,
@@ -78,15 +86,33 @@ export async function saveSetting(db: Database, key: string, value: string) {
   return readSettings(db);
 }
 
-/** List active Collections with their Record counts. */
-export async function listCollections(db: Database, archived = false) {
+/**
+ * List active Collections with their Record counts and project. Those of a finished or archived
+ * project leave the main list without being archived; a project filter or `all` shows them.
+ */
+export async function listCollections(db: Database, filter: CollectionFilter = {}) {
+  validate(collectionFilterSchema, filter);
   return (
     await db.query(
-      `SELECT c.*, (SELECT count(*) FROM records r WHERE r."collectionId"=c.id AND r."archivedAt" IS NULL) AS records
-      FROM collections c WHERE ("archivedAt" IS NOT NULL)=$1 ORDER BY name, id`,
-      [archived],
+      `SELECT c.*, p.title AS "projectTitle",
+        (p.id IS NOT NULL AND (p."finishedAt" IS NOT NULL OR p."archivedAt" IS NOT NULL)) AS "projectClosed",
+        (SELECT count(*) FROM records r WHERE r."collectionId"=c.id AND r."archivedAt" IS NULL) AS records
+      FROM collections c LEFT JOIN entries p ON p.id=c."projectId"
+      WHERE c."archivedAt" IS NULL AND ($1::uuid IS NULL OR c."projectId"=$1)
+        AND ($1::uuid IS NOT NULL OR $2 OR p.id IS NULL OR (p."finishedAt" IS NULL AND p."archivedAt" IS NULL))
+      ORDER BY c.name, c.id`,
+      [filter.projectId ?? null, filter.all ?? false],
     )
   ).rows;
+}
+
+async function projectValid(tx: Transaction, projectId: string | null | undefined) {
+  if (!projectId) return;
+  const found = await tx.query(
+    `SELECT 1 FROM entries WHERE id=$1 AND kind='project' AND "archivedAt" IS NULL`,
+    [projectId],
+  );
+  if (!found.rowCount) throw new Problem(400, 'Project not found', 'projectId');
 }
 
 /** Create a Collection; definitions only describe the general columns. */
@@ -97,12 +123,14 @@ export async function createCollection(db: Database, input: CollectionInput) {
   return transaction(db, async (tx) => {
     await lockForms(tx);
     await referenceTargets(tx, input.fields ?? []);
+    await projectValid(tx, input.projectId);
     return (
       await tx.query(
-        'INSERT INTO collections (name, area, definitions, fields, visible) VALUES ($1,$2,$3,$4,$5) RETURNING *',
+        'INSERT INTO collections (name, area, "projectId", definitions, fields, visible) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
         [
           input.name.trim(),
           input.area ?? null,
+          input.projectId ?? null,
           JSON.stringify(input.definitions ?? {}),
           JSON.stringify(input.fields ?? []),
           JSON.stringify(input.visible ?? []),
@@ -122,6 +150,7 @@ export async function updateCollection(db: Database, id: string, patch: Collecti
       .rows[0];
     if (!previous) throw new Problem(404, 'Collection not found');
     const next = { ...previous, ...patch };
+    if (patch.projectId !== previous.projectId) await projectValid(tx, patch.projectId);
     if (patch.fields) {
       fieldsValid(patch.fields);
       await referenceTargets(tx, patch.fields);
@@ -137,7 +166,8 @@ export async function updateCollection(db: Database, id: string, patch: Collecti
           id,
         ]);
         await tx.query(
-          'DELETE FROM links WHERE "fieldId"=$1 AND "fromId" IN (SELECT id FROM records WHERE "collectionId"=$2)',
+          `UPDATE links SET "archivedAt"=now() WHERE "fieldId"=$1 AND "archivedAt" IS NULL
+          AND "fromId" IN (SELECT id FROM records WHERE "collectionId"=$2)`,
           [field.id, id],
         );
       }
@@ -147,12 +177,13 @@ export async function updateCollection(db: Database, id: string, patch: Collecti
     visibleValid(next.visible, next.fields);
     return (
       await tx.query(
-        `UPDATE collections SET name=$2, area=$3, definitions=$4, fields=$5, visible=$6, "updatedAt"=clock_timestamp()
-        WHERE id=$1 RETURNING *`,
+        `UPDATE collections SET name=$2, area=$3, "projectId"=$4, definitions=$5, fields=$6, visible=$7,
+          "updatedAt"=clock_timestamp() WHERE id=$1 RETURNING *`,
         [
           id,
           next.name.trim(),
           next.area,
+          next.projectId,
           JSON.stringify(next.definitions),
           JSON.stringify(next.fields),
           JSON.stringify(next.visible),
@@ -179,7 +210,7 @@ export async function listRecords(db: Database, collectionId: string, offset = 0
   const records = (
     await db.query(
       `SELECT r.*, (SELECT coalesce(jsonb_object_agg(f."fieldId", f.ids), '{}') FROM
-        (SELECT "fieldId", jsonb_agg("toId") AS ids FROM links WHERE "fromId"=r.id AND "fieldId" IS NOT NULL GROUP BY "fieldId") f) AS references
+        (SELECT "fieldId", jsonb_agg("toId") AS ids FROM links WHERE "fromId"=r.id AND "fieldId" IS NOT NULL AND "archivedAt" IS NULL GROUP BY "fieldId") f) AS references
       FROM records r WHERE r."collectionId"=$1 AND r."archivedAt" IS NULL
       ORDER BY r."createdAt" DESC, r.id LIMIT 200 OFFSET $2`,
       [collectionId, offset],
@@ -240,7 +271,9 @@ async function writeRecord(
     for (const column of columns) if (input[column] !== undefined) row[column] = input[column];
     for (const column of ['occurredAt', 'dueAt'] as const) {
       const value = input[column];
-      if (value !== undefined) row[column] = value === null ? null : instant(value, timezone);
+      if (value !== undefined)
+        row[column] =
+          value === null ? null : (column === 'dueAt' ? deadline : instant)(value, timezone);
     }
     const params = [
       ...columns.map((column) => row[column] ?? null),
@@ -264,7 +297,12 @@ async function writeRecord(
       const field = (collection.fields as Field[]).find((field) => field.id === fieldId);
       if (field?.type !== 'reference') throw new Problem(400, 'Unknown reference field');
       if (!field.multiple && ids.length > 1) throw new Problem(400, 'Reference accepts one value');
-      await tx.query('DELETE FROM links WHERE "fromId"=$1 AND "fieldId"=$2', [record.id, fieldId]);
+      // Replaced references are archived; insertLink restores the ones chosen again.
+      await tx.query(
+        `UPDATE links SET "archivedAt"=now() WHERE "fromId"=$1 AND "fieldId"=$2 AND "archivedAt" IS NULL
+        AND "toId" <> ALL($3::uuid[])`,
+        [record.id, fieldId, ids],
+      );
       for (const toId of ids) {
         if (field.collectionId) {
           const target = await tx.query(
@@ -278,4 +316,65 @@ async function writeRecord(
     }
     return record;
   });
+}
+
+/** A known place as the launcher uses it; invalid or missing values are null. */
+export type Place = {
+  id: string;
+  name: string;
+  /** The Wi-Fi network name that means being here. */
+  wifi: string | null;
+  context: Context | null;
+  area: Area | null;
+  latitude: number | null;
+  longitude: number | null;
+  /** Geofence radius in meters. */
+  radius: number | null;
+};
+
+function toPlace(row: {
+  id: string;
+  title: string;
+  subtitle: string | null;
+  values: Record<string, unknown>;
+}): Place {
+  const value = (id: string) => row.values[id];
+  const number = (id: string) => (typeof value(id) === 'number' ? (value(id) as number) : null);
+  const context = value(placeFields.context);
+  const area = value(placeFields.area);
+  return {
+    id: row.id,
+    name: row.title,
+    wifi: row.subtitle?.trim() || null,
+    context:
+      typeof context === 'string' && Object.hasOwn(contexts, context) ? (context as Context) : null,
+    area: typeof area === 'string' && Object.hasOwn(areas, area) ? (area as Area) : null,
+    latitude: number(placeFields.latitude),
+    longitude: number(placeFields.longitude),
+    radius: number(placeFields.radius),
+  };
+}
+
+/** Known places, edited in the panel as Records of the Places Collection, for the launcher. */
+export async function listPlaces(db: Database): Promise<Place[]> {
+  const rows = (
+    await db.query(
+      'SELECT id, title, subtitle, values FROM records WHERE "collectionId"=$1 AND "archivedAt" IS NULL ORDER BY title',
+      [placesCollectionId],
+    )
+  ).rows;
+  return rows.map(toPlace);
+}
+
+/** One known place by id. */
+export async function readPlace(db: Database, id: string): Promise<Place> {
+  validate(idSchema, id);
+  const row = (
+    await db.query(
+      'SELECT id, title, subtitle, values FROM records WHERE id=$1 AND "collectionId"=$2 AND "archivedAt" IS NULL',
+      [id, placesCollectionId],
+    )
+  ).rows[0];
+  if (!row) throw new Problem(404, 'Place not found', 'place');
+  return toPlace(row);
 }

@@ -11,6 +11,7 @@ import * as links from '../core/links.js';
 import {
   areas,
   captureSchema,
+  collectionFilterSchema,
   collectionPatchSchema,
   collectionSchema,
   contextSchema,
@@ -26,12 +27,16 @@ import {
   Problem,
   preferenceSchema,
   projectSchema,
+  querySchema,
   readOnlyColumns,
   recordColumns,
   recordPatchSchema,
   recordSchema,
+  repeatOrigins,
+  repeatUnits,
 } from '../core/model.js';
 import * as processing from '../core/processing.js';
+import * as queries from '../core/queries.js';
 import { catalog } from '../core/questions.js';
 import { createAccessToken, createAuthHook, verifyAuthorization } from './auth.js';
 import type { Database } from './storage.js';
@@ -220,6 +225,12 @@ function launcherRoutes(api: FastifyInstance, db: Database) {
     { params: idParams, body: entryPatchSchema },
     ({ params, body }) => entries.updateEntry(db, params.id, body),
   );
+  route(api, 'POST', '/api/entries/:id/archive', { params: idParams }, ({ params }) =>
+    entries.archiveEntry(db, params.id, true),
+  );
+  route(api, 'POST', '/api/entries/:id/restore', { params: idParams }, ({ params }) =>
+    entries.archiveEntry(db, params.id, false),
+  );
   route(api, 'GET', '/api/entries/:id/links', { params: idParams }, ({ params }) =>
     links.listLinks(db, params.id),
   );
@@ -246,6 +257,7 @@ function launcherRoutes(api: FastifyInstance, db: Database) {
         {
           view: Type.Optional(Type.Union([Type.Literal('now'), Type.Literal('all')])),
           context: Type.Optional(contextSchema),
+          place: Type.Optional(idSchema),
           minutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 1440 })),
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
         },
@@ -256,6 +268,7 @@ function launcherRoutes(api: FastifyInstance, db: Database) {
       const { view = 'now', ...options } = query as {
         view?: string;
         context?: keyof typeof contexts;
+        place?: string;
         minutes?: number;
         limit?: number;
       };
@@ -287,6 +300,16 @@ function launcherRoutes(api: FastifyInstance, db: Database) {
   route(
     api,
     'GET',
+    '/api/agenda',
+    { query: Type.Object({ from: dateSchema, to: dateSchema }, { additionalProperties: false }) },
+    ({ query }) => {
+      const { from, to } = query as { from: string; to: string };
+      return entries.agenda(db, from, to);
+    },
+  );
+  route(
+    api,
+    'GET',
     '/api/journal',
     { query: Type.Object({ from: dateSchema, to: dateSchema }, { additionalProperties: false }) },
     ({ query }) => {
@@ -307,7 +330,9 @@ function launcherRoutes(api: FastifyInstance, db: Database) {
     ({ query }) => links.search(db, (query as { q: string }).q),
   );
   route(api, 'GET', '/api/notifications', {}, () => entries.notifications(db));
-  route(api, 'GET', '/api/collections', {}, () => collections.listCollections(db));
+  route(api, 'GET', '/api/collections', { query: collectionFilterSchema }, ({ query }) =>
+    collections.listCollections(db, query),
+  );
   route(
     api,
     'GET',
@@ -329,6 +354,18 @@ function launcherRoutes(api: FastifyInstance, db: Database) {
     { params: idParams, body: recordSchema },
     ({ params, body }) => collections.createRecord(db, params.id, body),
   );
+  route(api, 'GET', '/api/places', {}, () => collections.listPlaces(db));
+  route(api, 'GET', '/api/queries', {}, () => queries.listQueries(db));
+  route(api, 'POST', '/api/queries/:id/run', { params: idParams }, ({ params }) =>
+    queries.runQuery(db, params.id),
+  );
+  route(
+    api,
+    'PATCH',
+    '/api/records/:id',
+    { params: idParams, body: recordPatchSchema },
+    ({ params, body }) => collections.updateRecord(db, params.id, body),
+  );
 }
 
 /** Internal routes for the administrative panel; same token, not part of the launcher API. */
@@ -340,6 +377,8 @@ function panelRoutes(api: FastifyInstance, db: Database) {
     fieldTypes,
     recordColumns,
     readOnlyColumns,
+    repeatUnits,
+    repeatOrigins,
     questions: catalog,
     settings: Object.fromEntries(
       Object.entries(collections.settingDefinitions).map(([key, d]) => [
@@ -402,6 +441,26 @@ function panelRoutes(api: FastifyInstance, db: Database) {
   );
   route(api, 'DELETE', '/api/admin/preferences/:id', { params: idParams }, ({ params }) =>
     processing.archivePreference(db, params.id),
+  );
+  route(api, 'POST', '/api/admin/queries', { body: querySchema }, ({ body }) =>
+    queries.createQuery(db, body),
+  );
+  route(
+    api,
+    'POST',
+    '/api/admin/queries/test',
+    { body: Type.Object({ sql: querySchema.properties.sql }, { additionalProperties: false }) },
+    ({ body }) => queries.runSql(db, (body as { sql: string }).sql),
+  );
+  route(
+    api,
+    'PATCH',
+    '/api/admin/queries/:id',
+    { params: idParams, body: querySchema },
+    ({ params, body }) => queries.updateQuery(db, params.id, body),
+  );
+  route(api, 'DELETE', '/api/admin/queries/:id', { params: idParams }, ({ params }) =>
+    queries.archiveQuery(db, params.id),
   );
   route(api, 'GET', '/api/admin/settings', {}, () => collections.readSettings(db));
   route(

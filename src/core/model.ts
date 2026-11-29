@@ -20,6 +20,26 @@ export const contexts = Object.freeze({
   phone: 'Can be done with just a phone',
 });
 export type Context = keyof typeof contexts;
+export const repeatUnits = ['day', 'week', 'month', 'year'] as const;
+export type RepeatUnit = (typeof repeatUnits)[number];
+/** What a repetition counts from: the task's own date, or the moment it was finished. */
+export const repeatOrigins = ['due', 'finished'] as const;
+export type RepeatOrigin = (typeof repeatOrigins)[number];
+/** Fixed id of the system Places Collection: known places the launcher detects on the phone. */
+export const placesCollectionId = '00000000-0000-7000-8000-000000000002';
+/** Fixed ids of the Places extra fields, created by the migration. */
+export const placeFields = Object.freeze({
+  context: '00000000-0000-7000-8000-000000000101',
+  area: '00000000-0000-7000-8000-000000000102',
+  latitude: '00000000-0000-7000-8000-000000000103',
+  longitude: '00000000-0000-7000-8000-000000000104',
+  radius: '00000000-0000-7000-8000-000000000105',
+});
+/** System Collections: the code reads them, and they cannot be archived. */
+export const systemCollectionIds: readonly string[] = [
+  '00000000-0000-7000-8000-000000000001',
+  placesCollectionId,
+];
 /** Fixed id of the system Settings Collection, created by the migration. */
 export const settingsCollectionId = '00000000-0000-7000-8000-000000000001';
 
@@ -43,7 +63,8 @@ const level = (maximum: number) => nullable(Type.Integer({ minimum: 0, maximum }
 
 export const captureSchema = Type.Object(
   {
-    kind: literals(['note', 'task'] as const),
+    /** Optional: without it JEV decides between note and task. */
+    kind: Type.Optional(literals(['note', 'task'] as const)),
     text: textSchema,
     submissionKey: Type.String({ minLength: 1, maxLength: 200, pattern: '\\S' }),
     occurredAt: Type.Optional(temporalSchema),
@@ -61,7 +82,6 @@ export type ProjectInput = Static<typeof projectSchema>;
 export const entryPatchSchema = Type.Object(
   {
     title: Type.Optional(titleSchema),
-    editedText: nullableText,
     area: Type.Optional(areaSchema),
     parentId: nullable(idSchema),
     occurredAt: nullable(temporalSchema),
@@ -70,6 +90,10 @@ export const entryPatchSchema = Type.Object(
     context: nullable(contextSchema),
     effort: level(3),
     importance: level(3),
+    /** The repetition rule of a task: all three set, or all three null to remove it. */
+    repeatEvery: nullable(Type.Integer({ minimum: 1, maximum: 999 })),
+    repeatUnit: nullable(literals(repeatUnits)),
+    repeatFrom: nullable(literals(repeatOrigins)),
   },
   { additionalProperties: false, minProperties: 1 },
 );
@@ -129,6 +153,8 @@ export const collectionSchema = Type.Object(
   {
     name: titleSchema,
     area: nullable(areaSchema),
+    /** The project this Collection belongs to, if any. */
+    projectId: nullable(idSchema),
     definitions: Type.Optional(
       Type.Record(
         Type.String({ pattern: `^(${[...recordColumns, ...readOnlyColumns].join('|')})$` }),
@@ -147,6 +173,16 @@ export const collectionPatchSchema = Type.Partial(collectionSchema, {
   minProperties: 1,
 });
 export type CollectionPatch = Static<typeof collectionPatchSchema>;
+export const collectionFilterSchema = Type.Object(
+  {
+    /** Only the Collections of this project, even when it is finished. */
+    projectId: Type.Optional(idSchema),
+    /** Include the Collections of finished or archived projects. */
+    all: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+export type CollectionFilter = Static<typeof collectionFilterSchema>;
 const valueSchema = Type.Union([
   Type.String({ maxLength: 20000 }),
   Type.Number(),
@@ -187,6 +223,12 @@ export const preferenceSchema = Type.Object(
   { additionalProperties: false },
 );
 export type PreferenceInput = Static<typeof preferenceSchema>;
+/** A saved read-only query: a named SELECT. */
+export const querySchema = Type.Object(
+  { name: titleSchema, sql: Type.String({ minLength: 1, maxLength: 20000, pattern: '\\S' }) },
+  { additionalProperties: false },
+);
+export type QueryInput = Static<typeof querySchema>;
 
 export interface Timestamps {
   createdAt: Date;
@@ -198,7 +240,8 @@ export interface Entry extends Timestamps {
   kind: Kind;
   title: string;
   text: string;
-  editedText: string | null;
+  /** The capture as received; without a kind in it, JEV decides the kind. */
+  request: { kind?: Kind; plannedFor?: string; dueAt?: string } | null;
   area: Area | null;
   parentId: string | null;
   source: string;
@@ -209,6 +252,11 @@ export interface Entry extends Timestamps {
   context: Context | null;
   effort: number | null;
   importance: number | null;
+  repeatEvery: number | null;
+  repeatUnit: RepeatUnit | null;
+  repeatFrom: RepeatOrigin | null;
+  /** The finished task this one repeats. */
+  previousId: string | null;
   classifiedAt: Date | null;
   attempts: number;
   error: string | null;

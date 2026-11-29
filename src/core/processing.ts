@@ -1,15 +1,33 @@
 import { randomUUID } from 'node:crypto';
 import type { Classify } from '../platform/decisions.js';
 import { type Database, transaction } from '../platform/storage.js';
+import { readSettings } from './collections.js';
+import {
+  type DayMention,
+  dayMentions,
+  deadline,
+  detectDates,
+  endOfDay,
+  localDay,
+  nextDayOfMonth,
+} from './dates.js';
 import {
   type Entry,
   idSchema,
+  type Kind,
   type PreferenceInput,
   Problem,
   preferenceSchema,
   validate,
 } from './model.js';
-import { type AppliedAnswer, buildQuestions, interpret, questionsOf } from './questions.js';
+import {
+  type AppliedAnswer,
+  type Attributes,
+  buildQuestions,
+  interpret,
+  questionsOf,
+  repeatOf,
+} from './questions.js';
 
 /** Claim one pending Entry, ask JEV outside SQL, and publish attributes and reasons together. */
 export async function run(
@@ -31,23 +49,39 @@ export async function run(
   const started = Date.now();
   const projects = (
     await db.query(
-      `SELECT id, title, coalesce("editedText", text) AS text FROM entries
+      `SELECT id, title, text FROM entries
       WHERE kind='project' AND "finishedAt" IS NULL AND "archivedAt" IS NULL ORDER BY "createdAt"`,
     )
   ).rows;
+  // A capture without a kind waits as a note until JEV decides its destination.
+  const undecided = entry.kind === 'note' && entry.request != null && !entry.request.kind;
   const preferences = (
     await db.query(
-      'SELECT text FROM preferences WHERE kind=$1 AND "archivedAt" IS NULL ORDER BY "createdAt"',
-      [entry.kind],
+      'SELECT text FROM preferences WHERE kind=ANY($1) AND "archivedAt" IS NULL ORDER BY "createdAt"',
+      [undecided ? ['note', 'task'] : [entry.kind]],
     )
   ).rows.map((row) => row.text as string);
-  const definitions = buildQuestions(entry.kind, projects);
-  const state = { kind: entry.kind, text: entry.editedText ?? entry.text, preferences };
+  const { timezone } = await readSettings(db);
+  // A task without any date may still name a day of the month alone («el 25»); JEV confirms it.
+  const mentions =
+    (entry.kind === 'task' || undecided) &&
+    !entry.plannedFor &&
+    !entry.dueAt &&
+    !Object.keys(detectDates(entry.text, 'task', entry.createdAt, timezone)).length
+      ? dayMentions(entry.text)
+      : [];
+  const definitions = buildQuestions(
+    entry.kind,
+    projects,
+    undecided,
+    mentions.map((mention) => mention.day),
+  );
+  const state = { ...(!undecided && { kind: entry.kind }), text: entry.text, preferences };
   const questions = questionsOf(definitions);
   const request = { state, questions };
   let model: string;
   let applied: Record<string, AppliedAnswer>;
-  let attributes: Record<string, unknown>;
+  let attributes: Attributes;
   try {
     const result = await classify(state, questions, signal);
     model = result.model;
@@ -75,6 +109,19 @@ export async function run(
       [entry.id, token],
     );
     if (!current.rowCount) return;
+    const decided = undecided ? decide(entry, attributes.kind ?? 'note', timezone) : undefined;
+    const day = dayDates(mentions, attributes.dayOfMonth, entry.createdAt, timezone);
+    const repeat = repeatOf(
+      attributes,
+      Boolean(
+        entry.plannedFor ??
+          entry.dueAt ??
+          decided?.plannedFor ??
+          decided?.dueAt ??
+          day.plannedFor ??
+          day.dueAt,
+      ),
+    );
     const parentId = attributes.parentId;
     const parentOpen =
       parentId &&
@@ -87,6 +134,11 @@ export async function run(
     await tx.query(
       `UPDATE entries SET area=coalesce(area, $3), "parentId"=coalesce("parentId", $4),
         context=coalesce(context, $5), effort=coalesce(effort, $6), importance=coalesce(importance, $7),
+        kind=coalesce($8, kind), "occurredAt"=coalesce("occurredAt", $9),
+        "plannedFor"=coalesce("plannedFor", $10), "dueAt"=coalesce("dueAt", $11),
+        "repeatUnit"=CASE WHEN "repeatEvery" IS NULL THEN $13 ELSE "repeatUnit" END,
+        "repeatFrom"=CASE WHEN "repeatEvery" IS NULL THEN $14 ELSE "repeatFrom" END,
+        "repeatEvery"=coalesce("repeatEvery", $12),
         "classifiedAt"=now(), "claimToken"=NULL, "leaseUntil"=NULL, error=NULL
       WHERE id=$1 AND "claimToken"=$2`,
       [
@@ -97,6 +149,13 @@ export async function run(
         attributes.context ?? null,
         attributes.effort ?? null,
         attributes.importance ?? null,
+        decided?.kind ?? null,
+        decided?.occurredAt ?? null,
+        decided?.plannedFor ?? day.plannedFor ?? null,
+        decided?.dueAt ?? day.dueAt ?? null,
+        repeat?.repeatEvery ?? null,
+        repeat?.repeatUnit ?? null,
+        repeat?.repeatFrom ?? null,
       ],
     );
     await tx.query(
@@ -105,6 +164,41 @@ export async function run(
     );
   });
   return true;
+}
+
+/**
+ * The kind and dates of a capture that came without a kind, once JEV decided its destination.
+ * Dates are read as of the capture time; the ones sent with the capture win over detected ones.
+ */
+export function decide(
+  entry: Pick<Entry, 'text' | 'request' | 'createdAt'>,
+  kind: Kind,
+  timezone: string,
+): { kind: Kind; occurredAt?: Date; plannedFor?: string; dueAt?: Date } {
+  const detected = detectDates(entry.text, kind, entry.createdAt, timezone);
+  if (kind !== 'task') return { kind, occurredAt: detected.occurredAt };
+  const { plannedFor, dueAt } = entry.request ?? {};
+  return {
+    kind,
+    plannedFor: plannedFor ?? detected.plannedFor,
+    dueAt: dueAt ? deadline(dueAt, timezone) : detected.dueAt,
+  };
+}
+
+/**
+ * The date of a day of the month confirmed by JEV: the next such day from the capture, as a
+ * deadline (end of day) after deadline words, otherwise as the planned day.
+ */
+export function dayDates(
+  mentions: DayMention[],
+  day: number | undefined,
+  capturedAt: Date,
+  timezone: string,
+): { plannedFor?: string; dueAt?: Date } {
+  const mention = mentions.find((m) => m.day === day);
+  if (!mention) return {};
+  const date = nextDayOfMonth(mention.day, localDay(capturedAt, timezone));
+  return mention.deadline ? { dueAt: endOfDay(date, timezone) } : { plannedFor: date };
 }
 
 /** Retry a failed classification now, without waiting for its backoff. */
@@ -123,6 +217,7 @@ export async function flow(db: Database, limit = 50) {
   return (
     await db.query(
       `SELECT e.id, e.kind, e.title, e.area, e."parentId", e.context, e.effort, e.importance,
+        e."repeatEvery", e."repeatUnit", e."repeatFrom", e."previousId",
         e."plannedFor", e."dueAt", e."occurredAt", e."finishedAt", e.source, e."createdAt",
         e."classifiedAt", e.attempts, e.error, e."nextAttemptAt",
         CASE WHEN e."classifiedAt" IS NOT NULL THEN 'classified' WHEN e."leaseUntil" > now() THEN 'processing'

@@ -1,6 +1,6 @@
 # Wingman
 
-Personal log with its own database. Entries (`note`, `task`, `project`) are the log; Collections hold Records without behavior; links associate any two items. A background Processor classifies each Entry with JEV closed questions; views are deterministic. Files live elsewhere: only URLs are stored. The system definition is [docs/SYSTEM.md](docs/SYSTEM.md).
+Personal log with its own database. Entries (`note`, `task`, `project`) are the log; Collections hold Records without behavior; links associate any two items; saved queries read the data. Nothing is deleted, only archived. A background Processor classifies each Entry with JEV closed questions; views are deterministic. Files live elsewhere: only URLs are stored. The system definition is [docs/SYSTEM.md](docs/SYSTEM.md).
 
 ## Run locally
 
@@ -30,19 +30,25 @@ Get a token from the local development server (`compose.yaml` sets `NODE_ENV=dev
 
 | Method | Route | Purpose |
 | --- | --- | --- |
-| GET/POST | `/api/entries` | List by `kind`, `area`, `parentId`, `open`; capture `{kind: note\|task, text, submissionKey, occurredAt?, plannedFor?, dueAt?}` |
-| GET/PATCH | `/api/entries/{id}` | Detail with latest classification; edit or correct (`editedText`, `area`, `parentId`, dates, task attributes) |
+| GET/POST | `/api/entries` | List by `kind`, `area`, `parentId`, `open`; capture `{text, submissionKey, kind?: note\|task, occurredAt?, plannedFor?, dueAt?}`. Without `kind`, JEV decides between note and task |
+| GET/PATCH | `/api/entries/{id}` | Detail with latest classification; correct `area`, `parentId`, dates, task attributes and the repeat rule (`repeatEvery`, `repeatUnit`, `repeatFrom`). The text is never edited |
+| POST | `/api/entries/{id}/archive\|restore` | Archive or restore a note or task |
 | GET/POST | `/api/entries/{id}/links` | Links of any item (incoming and outgoing); create `{toId, note?}` |
-| DELETE | `/api/entries/{id}/links/{otherId}` | Remove a link |
-| GET | `/api/tasks?view=now\|all&context&minutes&limit` | Short prioritized list, or every open task |
-| POST | `/api/tasks/{id}/finish\|reopen\|postpone\|skip` | Facts about a task; postpone accepts `{until?}` |
+| DELETE | `/api/entries/{id}/links/{otherId}` | Archive a link; creating it again restores it |
+| GET | `/api/tasks?view=now\|all&place&context&minutes&limit` | Short prioritized list for the moment (a known place, context and free minutes), or every open task |
+| GET | `/api/places` | Known places (name, Wi-Fi network, coordinates and radius, context, area) for the launcher to detect |
+| POST | `/api/tasks/{id}/finish\|reopen\|postpone\|skip` | Facts about a task; postpone accepts `{until?}`. Finishing a repeating task creates the next one |
+| GET | `/api/agenda?from&to` | Open dated tasks grouped by local day, looking forward; `at` is the time when there is one |
 | GET | `/api/journal?from&to` | Notes, finished tasks and dated Records grouped by local day |
 | GET | `/api/search?q=` | Entries, Collections and Records by text |
 | GET | `/api/notifications` | Passive notices derived on read |
-| GET | `/api/collections` | Collections with Record counts |
+| GET | `/api/collections?projectId&all` | Collections with Record counts and project; those of a closed project only show with `projectId` or `all` |
 | GET/POST | `/api/collections/{id}/records` | Records of one Collection; create one |
+| PATCH | `/api/records/{id}` | Edit a Record |
+| GET | `/api/queries` | Saved read-only queries |
+| POST | `/api/queries/{id}/run` | Run one: `{columns, rows, truncated}`, up to 1000 rows |
 
-The panel's internal routes live under `/api/admin` (flow, retry, projects, collections, records, preferences, settings and archive). The panel page and `/api/admin` require a token with `source=panel`; that token can also use the rest of the API.
+The panel's internal routes live under `/api/admin` (flow, retry, projects, collections, records, preferences, queries, settings and archive). The panel page and `/api/admin` require a token with `source=panel`; that token can also use the rest of the API.
 
 Captures answer immediately; the same `submissionKey` with the same input returns the same receipt, and different input returns 409. Instants are stored in UTC and always returned as ISO strings ending in `Z`; clients convert them to local time. `plannedFor` is a calendar day (`YYYY-MM-DD`). The `timezone` setting is the user's zone; it gives local-day meaning to Spanish dates in the text (`mañana`, `antes del viernes`, `ayer`) that fill `plannedFor`, `dueAt` or `occurredAt`, to date-only inputs (start of that local day), today's tasks, postponing and journal days. The server's own timezone (`TZ`) is irrelevant.
 
@@ -56,4 +62,4 @@ npm test
 npm run build
 ```
 
-`npm test` covers pure rules (validation, dates, task ranking, notices, question thresholds) and the JEV HTTP contract with a mocked `fetch`. It does not start PostgreSQL or measure JEV's semantic quality; thresholds are provisional.
+`npm test` covers pure rules (validation, dates, recurrence, task ranking, notices, question thresholds) and the JEV HTTP contract with a mocked `fetch`. It does not start PostgreSQL or measure JEV's semantic quality; thresholds are provisional.

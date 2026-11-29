@@ -1115,3 +1115,9 @@ svg {
   top: 12px;
   right: 12px;
 }
+
+/* Warns without blocking, e.g. data that saving will delete */
+.warning-icon,
+.toast-icon.warning-icon {
+  color: var(--warning);
+}

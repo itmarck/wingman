@@ -35,7 +35,7 @@ export async function transaction<T>(
 }
 export type EntityType = 'entry' | 'collection' | 'record';
 /** Every linkable item; ids are unique UUIDs across tables. */
-export const entitiesSql = `SELECT id, kind AS type, title, coalesce("editedText", text) AS body, "archivedAt" FROM entries
+export const entitiesSql = `SELECT id, kind AS type, title, text AS body, "archivedAt" FROM entries
   UNION ALL SELECT id, 'collection', name, NULL, "archivedAt" FROM collections
   UNION ALL SELECT id, 'record', title, concat_ws(' ', subtitle, category, body), "archivedAt" FROM records`;
 /** Resolve one existing item without a universal entity table. */

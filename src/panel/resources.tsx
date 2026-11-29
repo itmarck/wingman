@@ -27,6 +27,7 @@ import {
   FormDialog,
   Labeled,
   Loading,
+  notify,
   Spinner,
   Tip,
   time,
@@ -139,14 +140,31 @@ export function Projects({ catalog }: { catalog: Catalog }) {
 
 /** Collections with their definitions, extra fields and Records. */
 export function Collections({ catalog }: { catalog: Catalog }) {
-  const { data, error, reload } = useData<Collection[]>('/collections');
+  // The panel manages every Collection, including those of finished projects.
+  const { data, error, reload } = useData<Collection[]>('/collections?all=true');
+  const projects = useData<Entry[]>('/entries?kind=project&limit=200').data ?? [];
   const [selected, setSelected] = useState<string>();
-  const collections = data?.filter((c) => c.id !== settingsCollectionId) ?? [];
+  const [project, setProject] = useState('');
+  const collections =
+    data?.filter(
+      (c) => c.id !== settingsCollectionId && (!project || c.projectTitle === project),
+    ) ?? [];
   const current = collections.find((c) => c.id === selected) ?? collections[0];
   if (!data && !error) return <Loading />;
   return (
     <div className="grid-2">
       <div>
+        {projects.length > 0 && (
+          <div style={{ marginBottom: 12 }}>
+            <Choice
+              value={project}
+              options={projects.map((p) => p.title)}
+              placeholder="All projects"
+              onChange={setProject}
+              onClear={() => setProject('')}
+            />
+          </div>
+        )}
         <div className="list">
           {collections.map((collection) => (
             <button
@@ -161,7 +179,7 @@ export function Collections({ catalog }: { catalog: Catalog }) {
           ))}
         </div>
         <div style={{ marginTop: 12 }}>
-          <CollectionForm catalog={catalog} onSaved={reload} />
+          <CollectionForm catalog={catalog} projects={projects} onSaved={reload} />
         </div>
         {error && <p className="error">{error}</p>}
       </div>
@@ -170,6 +188,7 @@ export function Collections({ catalog }: { catalog: Catalog }) {
           key={current.id}
           collection={current}
           catalog={catalog}
+          projects={projects}
           onChanged={reload}
         />
       )}
@@ -194,12 +213,14 @@ const examples: Record<string, string> = {
 
 function CollectionForm(props: {
   catalog: Catalog;
+  projects: Entry[];
   collection?: Collection;
   onSaved: () => unknown;
 }) {
   const empty = {
     name: '',
     area: '',
+    project: '',
     definitions: {} as Record<string, string>,
     fields: [] as Field[],
     visible: [] as string[],
@@ -207,6 +228,9 @@ function CollectionForm(props: {
   const [form, setForm] = useState(empty);
   const emptyField = { name: '', description: '', type: 'text', options: '' };
   const [newField, setNewField] = useState(emptyField);
+  // Existing fields taken out of the form; saving deletes their values from every Record.
+  const removed =
+    props.collection?.fields.filter((field) => !form.fields.some((f) => f.id === field.id)) ?? [];
   const toggle = (key: string) =>
     setForm({
       ...form,
@@ -227,10 +251,19 @@ function CollectionForm(props: {
   return (
     <FormDialog
       title={props.collection ? `Edit ${props.collection.name}` : 'New collection'}
+      saveWarning={
+        removed.length
+          ? `Deletes the data of ${removed.map((f) => `"${f.name}"`).join(', ')} in ${props.collection?.records ?? 0} record(s)`
+          : undefined
+      }
       onOpen={() =>
         setForm(
           props.collection
-            ? { ...structuredClone(props.collection), area: props.collection.area ?? '' }
+            ? {
+                ...structuredClone(props.collection),
+                area: props.collection.area ?? '',
+                project: props.collection.projectTitle ?? '',
+              }
             : empty,
         )
       }
@@ -247,6 +280,7 @@ function CollectionForm(props: {
         const body = {
           name: form.name,
           area: form.area || null,
+          projectId: props.projects.find((p) => p.title === form.project)?.id ?? null,
           definitions,
           fields: form.fields,
           visible: form.visible,
@@ -271,6 +305,15 @@ function CollectionForm(props: {
           placeholder="No area"
           onChange={(area) => setForm({ ...form, area })}
           onClear={() => setForm({ ...form, area: '' })}
+        />
+      </Labeled>
+      <Labeled label="Project" name="projectId">
+        <Choice
+          value={form.project}
+          options={props.projects.map((p) => p.title)}
+          placeholder="No project"
+          onChange={(project) => setForm({ ...form, project })}
+          onClear={() => setForm({ ...form, project: '' })}
         />
       </Labeled>
       <section className="form-section">
@@ -334,9 +377,19 @@ function CollectionForm(props: {
                     className="button icon"
                     type="button"
                     aria-label="Remove field"
-                    onClick={() =>
-                      setForm({ ...form, fields: form.fields.filter((f) => f.id !== field.id) })
-                    }
+                    onClick={() => {
+                      // A hidden removed field must leave visible too, or the server rejects it.
+                      setForm({
+                        ...form,
+                        fields: form.fields.filter((f) => f.id !== field.id),
+                        visible: form.visible.filter((key) => key !== field.id),
+                      });
+                      if (props.collection?.fields.some((f) => f.id === field.id))
+                        notify(`"${field.name}" will be deleted on save`, {
+                          detail: 'Its values in every record are lost. Cancel to keep it.',
+                          warning: true,
+                        });
+                    }}
                   >
                     <TrashIcon />
                   </button>
@@ -434,6 +487,7 @@ function Visibility({ shown, onToggle }: { shown: boolean; onToggle: () => void 
 function CollectionView(props: {
   collection: Collection;
   catalog: Catalog;
+  projects: Entry[];
   onChanged: () => unknown;
 }) {
   const { collection } = props;
@@ -444,6 +498,12 @@ function CollectionView(props: {
         <div className="row">
           <strong>{collection.name}</strong>
           {collection.area && <span className="badge">{collection.area}</span>}
+          {collection.projectTitle && (
+            <span className="badge">
+              {collection.projectTitle}
+              {collection.projectClosed && ' (closed)'}
+            </span>
+          )}
         </div>
         <div className="row">
           <button
@@ -456,6 +516,7 @@ function CollectionView(props: {
           </button>
           <CollectionForm
             catalog={props.catalog}
+            projects={props.projects}
             collection={collection}
             onSaved={props.onChanged}
           />
@@ -638,11 +699,12 @@ function SettingRow(props: {
   );
 }
 
-/** Capture a note or task from the panel, the same way the launcher does. */
+/** Capture from the panel like the launcher does: text only, or with a chosen kind and dates. */
 export function EntryForm() {
-  const empty = { kind: 'note', text: '', plannedFor: '', dueAt: '', occurredAt: '' };
+  const empty = { kind: 'auto', text: '', plannedFor: '', dueAt: '', occurredAt: '' };
   const [form, setForm] = useState(empty);
   const task = form.kind === 'task';
+  const note = form.kind === 'note';
   return (
     <FormDialog
       title="New entry"
@@ -655,19 +717,19 @@ export function EntryForm() {
       }
       onSubmit={() =>
         api('/entries', 'POST', {
-          kind: form.kind,
+          ...(form.kind !== 'auto' && { kind: form.kind }),
           text: form.text,
           submissionKey: crypto.randomUUID(),
           ...(task && form.plannedFor && { plannedFor: form.plannedFor }),
           ...(task && form.dueAt && { dueAt: form.dueAt }),
-          ...(!task && form.occurredAt && { occurredAt: form.occurredAt }),
+          ...(note && form.occurredAt && { occurredAt: form.occurredAt }),
         })
       }
     >
       <Labeled label="Kind" name="kind">
         <Choice
           value={form.kind}
-          options={['note', 'task']}
+          options={['auto', 'note', 'task']}
           onChange={(kind) => setForm({ ...form, kind })}
         />
       </Labeled>
@@ -679,7 +741,7 @@ export function EntryForm() {
           onChange={(e) => setForm({ ...form, text: e.target.value })}
         />
       </Labeled>
-      {task ? (
+      {task && (
         <>
           <Labeled label="Planned for" name="plannedFor">
             <DateInput
@@ -691,7 +753,8 @@ export function EntryForm() {
             <DateInput value={form.dueAt} onChange={(dueAt) => setForm({ ...form, dueAt })} />
           </Labeled>
         </>
-      ) : (
+      )}
+      {note && (
         <Labeled label="Occurred on" name="occurredAt">
           <DateInput
             value={form.occurredAt}
@@ -700,7 +763,9 @@ export function EntryForm() {
         </Labeled>
       )}
       <p className="muted small">
-        Dates left empty are detected from the text (e.g. «mañana», «ayer»).
+        {form.kind === 'auto'
+          ? 'JEV decides between note and task. Dates are detected from the text.'
+          : 'Dates left empty are detected from the text (e.g. «mañana», «ayer»).'}
       </p>
     </FormDialog>
   );

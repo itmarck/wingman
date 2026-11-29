@@ -6,6 +6,7 @@ import {
   ChevronRightIcon,
   Cross2Icon,
   CrossCircledIcon,
+  ExclamationTriangleIcon,
 } from '@radix-ui/react-icons';
 import { AlertDialog, Dialog, Popover, Select, Toast, Tooltip } from 'radix-ui';
 import { createContext, type ReactNode, useContext, useState, useSyncExternalStore } from 'react';
@@ -126,6 +127,8 @@ export function FormDialog(props: {
   onSubmit: () => Promise<unknown>;
   onOpen?: () => void;
   tooltip?: string;
+  /** Shows a warning icon on Save, with this text as its tooltip; saving stays allowed. */
+  saveWarning?: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -184,10 +187,19 @@ export function FormDialog(props: {
                   Cancel
                 </button>
               </Dialog.Close>
-              <button className="button" type="submit" disabled={pending}>
-                {pending && <Spinner />}
-                Save
-              </button>
+              {props.saveWarning ? (
+                <Tip label={props.saveWarning}>
+                  <button className="button" type="submit" disabled={pending}>
+                    {pending ? <Spinner /> : <ExclamationTriangleIcon className="warning-icon" />}
+                    Save
+                  </button>
+                </Tip>
+              ) : (
+                <button className="button" type="submit" disabled={pending}>
+                  {pending && <Spinner />}
+                  Save
+                </button>
+              )}
             </div>
           </form>
         </Dialog.Content>
@@ -378,7 +390,7 @@ export function Loading(props: { compact?: boolean }) {
   );
 }
 
-type Notice = { id: number; title: string; detail?: string; error?: boolean };
+type Notice = { id: number; title: string; detail?: string; error?: boolean; warning?: boolean };
 type Question = { message: string; answer: (accepted: boolean) => void };
 let feedback: { notices: Notice[]; question?: Question } = { notices: [] };
 const listeners = new Set<() => void>();
@@ -389,7 +401,10 @@ const setFeedback = (next: typeof feedback) => {
 };
 
 /** Show a snackbar that disappears by itself: a title line and up to two lines of detail. */
-export function notify(title: string, options: { detail?: string; error?: boolean } = {}) {
+export function notify(
+  title: string,
+  options: { detail?: string; error?: boolean; warning?: boolean } = {},
+) {
   const notice = { id: ++lastNotice, title, ...options };
   setFeedback({ ...feedback, notices: [...feedback.notices, notice] });
 }
@@ -419,12 +434,14 @@ export function Feedback(props: { side: 'left' | 'right' }) {
           key={notice.id}
           className="toast"
           data-error={notice.error || undefined}
+          data-warning={notice.warning || undefined}
           onOpenChange={(open) =>
             !open &&
             setFeedback({ ...feedback, notices: feedback.notices.filter((n) => n !== notice) })
           }
         >
           {notice.error && <CrossCircledIcon className="toast-icon" />}
+          {notice.warning && <ExclamationTriangleIcon className="toast-icon warning-icon" />}
           <div className="toast-text">
             <Toast.Title className="toast-title">{notice.title}</Toast.Title>
             {notice.detail && (

@@ -8,7 +8,7 @@ Documento de trabajo para definir los conceptos base antes de seguir implementan
 - **Decidido**: conclusión acordada, escrita en «Conclusión».
 - **Implementado**: decidido y ya funciona en el código; los detalles se siguen ajustando con el uso.
 
-REFERENCE.md y MIGRATION.md quedan como backlog de ideas, no como guía actual. Ya hay datos reales en producción, así que los cambios de esquema van siempre en migraciones nuevas. Al cerrar los temas, se revisa el documento completo para comprobar que todo encaja.
+Las ideas sin caso real todavía están en el tema 23. Ya hay datos reales en producción, así que los cambios de esquema van siempre en migraciones nuevas. Al cerrar los temas, se revisa el documento completo para comprobar que todo encaja.
 
 ---
 
@@ -16,14 +16,19 @@ REFERENCE.md y MIGRATION.md quedan como backlog de ideas, no como guía actual. 
 
 **Estado:** Aceptado
 
-Wingman es una bitácora personal con base de datos propia. Guarda tareas, notas puntuales (diario) y colecciones de datos (películas, lugares, recetas, preferencias). No guarda archivos: fotos y documentos viven en Google y aquí solo se guarda su URL. Corre en Railway con PostgreSQL. El cliente principal es un launcher Android en Flutter, y lo acompaña un panel administrativo web simple.
+Wingman es una bitácora personal con base de datos propia y el sistema central para todo lo personal. Guarda tareas, notas puntuales (diario) y colecciones de datos (películas, lugares, recetas, finanzas, hábitos). No guarda archivos: fotos y documentos viven en Google y aquí solo se guarda su URL. Corre en Railway con PostgreSQL. El cliente principal es un launcher Android en Flutter, y lo acompaña un panel administrativo web simple.
 
 Principios:
 
 1. **Simple para un solo mantenedor.** Cada concepto debe justificar su costo.
 2. **Mío, no genérico.** El sistema decide como yo decidiría: catálogos y criterios pensados para mi uso, pero escritos de forma general.
-3. **Clasificar en lugar de generar.** JEV toma las decisiones; herramientas deterministas o modelos locales resuelven tareas puntuales de lenguaje. No hay LLM generativo.
+3. **Clasificar en lugar de generar.** JEV interpreta el texto con preguntas cerradas y el código solo hace mecánica: fechas, recurrencia, orden. No se agregan reglas por palabras clave y ningún LLM generativo decide ni escribe dentro del sistema. La excepción es `chrono-node`, porque JEV no puede devolver una fecha.
 4. **Mis datos son míos.** El texto original se conserva tal cual, se puede exportar y se respalda.
+5. **Un solo patrón para todo.** Lo que pasó o pensé es una nota; lo que hay que hacer, una tarea; varias cosas con la misma forma, Records de una Collection; lo que agrupa, un área o un proyecto; una pregunta sobre los datos, una consulta. Un tema nuevo es una Collection nueva, no código nuevo.
+6. **Pocas cosas a la vista.** El launcher muestra unas pocas tareas elegidas, nunca la lista completa como vista principal.
+7. **Nada se borra.** Todo se archiva, incluidos los links. No hay historial de ediciones. La única excepción es quitar un campo extra de una Collection, que borra sus valores en los Records; el panel lo advierte al quitarlo y en el botón de guardar, sin bloquear.
+8. **Corregir es capturar de nuevo.** El texto no se edita y una Entry no se convierte en otra cosa: si algo quedó mal escrito o con el tipo equivocado, se captura de nuevo y se archiva lo anterior.
+9. **JEV nunca bloquea.** La captura se guarda primero; si JEV no responde, queda pendiente y se reintenta.
 
 **Conclusión:** objetivo y principios aceptados. Se revisan si una decisión de otro tema los afecta o si falta aclarar algún objetivo.
 
@@ -33,15 +38,16 @@ Principios:
 
 **Estado:** Implementado
 
+- **Un vencimiento sin hora es al final del día.** Toda fecha de vencimiento (`dueAt`) que llega sin hora, por la API, el panel, el texto o un Record, se guarda a las 23:59:59 del día local. Las fechas de lo que pasó (`occurredAt`) se guardan al inicio del día.
 - **Guardar hechos, no estados.** Se guarda «cuándo se terminó» (`finishedAt`) en lugar de `status = done`. El estado se deduce de esa fecha, así que no hay dos datos que puedan contradecirse.
-- **Texto original intacto.** Lo que escribes no se reescribe; las ediciones van aparte.
+- **Texto original intacto.** Lo que escribes no se reescribe ni se edita; no hay columna de texto editado.
 - **No hay envíos duplicados.** El launcher manda una `submissionKey` por captura. Si reintenta por falta de red, el servidor reconoce el envío y no lo duplica. Esto permite que el launcher funcione offline.
 - **Ninguna llamada externa dentro de una transacción.** Primero se guarda, luego se clasifica fuera de la base y al final se publica el resultado de golpe.
 - **Un solo proceso de fondo (Processor)** junto al servidor HTTP, sin colas ni workers aparte.
 - **JEV solo elige entre opciones cerradas.** Nunca inventa valores.
 - **Archivos fuera del sistema:** solo se guardan URLs.
 - **Identificadores:** todas las tablas de contenido usan UUID v7, generado por Postgres con `DEFAULT uuidv7()`. Son únicos en todo el sistema, lo que permite que `links` apunte a cualquier tabla (tema 10), y como empiezan con la fecha de creación, salen ordenados en el tiempo. Los registros técnicos que nadie referencia, como la telemetría, pueden usar un `bigint` autoincremental.
-- **Idioma:** los nombres del sistema van en inglés siempre que se pueda: código, tablas, Collections con sus `definitions` y campos, y descripciones o comentarios internos. Lo que el usuario escribe en las Entries se guarda en el idioma en que lo escribió, normalmente español.
+- **Idioma:** los nombres del sistema van en inglés siempre que se pueda: código, tablas, Collections con sus `definitions` y campos, instrucciones de JEV y comentarios internos. Lo que el usuario escribe en las Entries se guarda y se envía a JEV en el idioma en que lo escribió, normalmente español, sin traducir. Una comparación de octubre de 2026 (18 pares de frases en español e inglés) mostró concordancia alta entre idiomas, pero no justificó un traductor ni demostró que un idioma sea mejor.
 
 **Conclusión:** se mantienen tal cual.
 
@@ -57,14 +63,14 @@ El sistema tiene dos conceptos base, cada uno con su propia tabla:
 - **Collections:** almacenamiento. Son listas de cosas sin comportamiento propio. Cada Collection tiene **Records**.
 
 ```text
-entries      (id, kind, title, text, area, parentId?, occurredAt?, plannedFor?, dueAt?, finishedAt?, archivedAt?, ...)
-collections  (id, name, area, definitions, fields, visible, archivedAt?, ...)
+entries      (id, kind, title, text, area, parentId?, occurredAt?, plannedFor?, dueAt?, finishedAt?, repeatEvery?, repeatUnit?, repeatFrom?, previousId?, archivedAt?, ...)
+collections  (id, name, area?, projectId?, definitions, fields, visible, archivedAt?, ...)
 records      (id, collectionId → collections.id, title, ...columnas generales, values?, ...)
 ```
 
 ### Entries y sus kinds
 
-Todo lo que se registra en la bitácora es una Entry de algún tipo (`kind`). El tipo lo decide el usuario al registrar y es definitivo: JEV no lo cambia.
+Todo lo que se registra en la bitácora es una Entry de algún tipo (`kind`). El tipo lo decide el usuario al registrar o, si no lo indica, JEV al clasificar (tema 11). Una vez decidido es definitivo.
 
 | Kind | Qué es | Quién lo crea |
 | --- | --- | --- |
@@ -89,7 +95,9 @@ Un kind nuevo solo se justifica si necesita **comportamiento**: estados, vistas 
 | Candidato | ¿Kind o Collection? |
 | --- | --- |
 | Movies, series, anime, places, phrases, recipes, games | Collection |
-| Personas, hábitos | Collection, si hace falta |
+| Personas, hábitos, finanzas, reels | Collection, si hace falta |
+| Tarea que se repite | Tarea con regla de repetición (tema 21) |
+| Consulta guardada | Tabla propia (tema 22) |
 | Project | Kind (tema 20) |
 | Event | Kind (con Calendar, futuro) |
 | Acción de hardware (macropad) | Kind o mecanismo aparte (futuro) |
@@ -155,7 +163,8 @@ Un **catálogo de preguntas en código** es la base. A cada Entry se le hacen va
 Son la única forma de personalizar las decisiones: textos cortos como «AWS courses belong to employment» o «Todo lo de la tienda X es del proyecto Y».
 
 - Se guardan en la base y se editan solo desde el panel.
-- Se separan por kind: a JEV solo se envían las del kind de la Entry que se clasifica, en `state` y separadas del texto capturado.
+- Se separan por kind: a JEV solo se envían las del kind de la Entry que se clasifica, en `state` y separadas del texto capturado. A una captura sin kind se le envían las de nota y las de tarea.
+- Al corregir el área o el proyecto de una Entry, el panel ofrece guardar la corrección como preferencia.
 - El texto de una Entry nunca se convierte en preferencia.
 
 ### Backlog
@@ -185,6 +194,10 @@ Candidatas, en una lista todavía abierta que puede cambiar al definir otros tem
 | --- | --- | --- | --- |
 | Área | Choice | Entries | Filtros y reportes. |
 | Proyecto | Choice entre proyectos abiertos, o ninguno (`NULL`) | Entries | Agrupar por proyecto (tema 20). |
+| Destino (tarea o nota) | Choice | Capturas sin kind | Fija el kind (tema 11). |
+| Intervalo de repetición | Choice entre intervalos cerrados, o ninguno | `task` | Regla de repetición (tema 21). |
+| Origen de la repetición | Choice | `task` con intervalo | Regla de repetición (tema 21). |
+| Día del mes | Choice entre los días escritos solos en el texto, o ninguno | `task` sin fecha | Fecha de «el 25» (tema 14). |
 | ¿Ya está hecha / es pasada? | Noul | `task` | Evita tareas que solo eran un registro. |
 | Contexto (casa, PC, fuera, teléfono) | Choice | `task` | Filtra la lista «ahora». |
 | Esfuerzo | Score | `task` | Muestra tareas cortas si hay poco tiempo. |
@@ -194,9 +207,11 @@ Candidatas, en una lista todavía abierta que puede cambiar al definir otros tem
 | Relevancia para una búsqueda | Score | Resultados | Reordena la búsqueda. |
 
 - Las preguntas dependientes de otra respuesta van en una segunda llamada.
-- Pendiente: medir el acierto de JEV en español con ejemplos reales antes de fijar umbrales.
+- Límite de JEV (`jev-1.13.0`): 64k tokens por solicitud (estado más todas las preguntas) y 32k por pregunta (estado más una pregunta). Una solicitud más larga se rechaza, no se recorta. Una captura con el texto máximo de 20 000 caracteres y unos diez proyectos queda muy por debajo.
+- Umbrales iniciales: destino 0.5 («en la duda, tarea»), intervalo 0.9 y origen 0.7. Pendiente: medir el acierto con capturas reales antes de ajustarlos.
+- Pruebas exploratorias de noviembre de 2026, con frases sintéticas en español escritas por quien diseñó las preguntas (miden que el enfoque funciona, no su acierto real): destino 31/32 correctas, con tareas ≥ 0.90 y notas ≤ 0.25 de probabilidad de tarea, y el único fallo en una sola palabra («leche»); intervalo 52/52 en dos rondas iguales; origen 22/26, con los fallos en frases diarias donde no cambia el resultado. Una pregunta previa «¿pide repetir?» (Noul) fue peor que preguntar el intervalo con «ninguno» como opción y se descartó.
 
-**Conclusión:** JEV responde un catálogo de preguntas puntuales por Entry. El área y el proyecto están confirmados; el resto de la lista sigue abierta. Ya están implementadas área, proyecto, contexto, esfuerzo e importancia.
+**Conclusión:** JEV responde un catálogo de preguntas puntuales por Entry. El área y el proyecto están confirmados; el resto de la lista sigue abierta. Ya están implementadas área, proyecto, contexto, esfuerzo e importancia. Destino, intervalo y origen están decididos (temas 11 y 21).
 
 ---
 
@@ -215,14 +230,32 @@ El launcher no muestra todas las tareas pendientes, sino unas pocas elegidas seg
   | Vencimiento (`dueAt`) cercano o vencido | Sube fuerte. |
   | Planificada para hoy (`plannedFor`) | Sube. |
   | Área acorde al momento | Por ejemplo, `employment` en horario laboral entre semana. |
-  | Contexto | Lo que el launcher sabe del momento. |
-  | Esfuerzo | Frente al tiempo disponible. |
+  | Contexto | Sube si coincide con el momento. |
+  | Esfuerzo | Baja si podría no alcanzar el tiempo disponible. |
   | Antigüedad | Sube poco a poco, para que nada se olvide. |
   | Veces pospuesta | Si la saltas muchas veces, baja. |
 
 - Las interacciones («pospuesta», «saltada») se guardan como hechos.
 - La vista completa de pendientes existe, pero no es la principal.
-- Por definir: qué contexto conoce el launcher y cuántas tareas muestra a la vez.
+- **El momento filtra lo imposible y ordena lo demás.** El launcher puede enviar dónde estoy (`context`) y cuánto tiempo tengo (`minutes`). Se ocultan solo las tareas que con seguridad no se pueden hacer ahora: un contexto que no encaja con el momento o un esfuerzo cuyo mínimo ya supera el tiempo. Lo desconocido nunca oculta una tarea, y la lista puede quedar más corta que su límite.
+- Qué encaja con cada momento es una tabla en código: en casa, tareas de casa, computadora o teléfono; en la computadora, de computadora o teléfono; fuera, de fuera o teléfono; solo con el teléfono, de teléfono.
+### El momento, desde el teléfono
+
+El launcher calcula el momento con lo que el teléfono ya sabe y lo envía en cada `GET /api/tasks?view=now`. Wingman no guarda ubicaciones ni historial: el momento solo existe en esa petición.
+
+| Señal | Cómo la obtiene el launcher | Qué envía |
+| --- | --- | --- |
+| Wifi conectado | Nombre de la red actual, sin GPS | `place` si coincide con un lugar conocido |
+| Geovalla | Android avisa al entrar o salir de un lugar conocido, sin GPS continuo | `place` |
+| Fuera de todo lugar conocido | Ni wifi ni geovalla coinciden | `context=outside` |
+| Tiempo libre | Calendario del teléfono: minutos hasta el próximo evento | `minutes` |
+
+- **Lugares conocidos:** Records de la Collection del sistema `Places` (tema 15), editados en el panel. El launcher los descarga con `GET /api/places`. Un lugar fija el contexto (un `context` enviado gana) y sube las tareas de su área, por ejemplo empleo en la oficina. Un lugar nuevo es un Record, sin código.
+- **Lo mínimo que se registra a mano:** casa, con su wifi. El resto puede aprenderlo el teléfono (abajo).
+- **Aprender lugares solo, en el teléfono:** el launcher cuenta en qué redes wifi pasa las noches y en cuáles las horas laborales entre semana, y propone «¿esta red es tu casa / tu trabajo?». Al aceptar, crea el Record en `Places`. Nada se envía sin confirmar.
+- **Tipo de lugar sin registrarlo:** al abrir el launcher fuera de todo lugar conocido, una consulta a Google Places con la última ubicación conocida dice el tipo (centro comercial, supermercado, farmacia, gimnasio). Se paga por consulta y solo ocurre al abrir. Para aprovecharlo, cada tarea necesitaría el tipo de lugar donde se hace, con una pregunta nueva a JEV (tema 23).
+- **Sitios guardados de Google Maps:** Google no ofrece una API para leer «casa», «trabajo» ni los sitios guardados. Solo se podrían importar una vez desde Google Takeout.
+- Otras señales (actividad del teléfono, Bluetooth del auto o audífonos, horario laboral) quedan en el tema 23.
 
 **Conclusión:** captura inteligente y vistas deterministas. Los factores son la dirección aceptada; sus detalles se ajustarán.
 
@@ -248,12 +281,12 @@ El launcher no muestra todas las tareas pendientes, sino unas pocas elegidas seg
 Una sola tabla relaciona cualquier elemento con cualquier otro (Entries, Collections y Records):
 
 ```text
-links (fromId, toId, fieldId?, note?, createdAt)
+links (fromId, toId, fieldId?, note?, createdAt, archivedAt?)
 ```
 
 - Todos los ids son UUID únicos en todo el sistema, así que un link puede apuntar a cualquier tabla, presente o futura, sin llaves foráneas.
 - La existencia de ambos extremos se valida en código al crear el link.
-- No hay borrado físico, solo archivo (`archivedAt`), así que no quedan links huérfanos.
+- No hay borrado físico, solo archivo (`archivedAt`), así que no quedan links huérfanos. Los links también se archivan en lugar de borrarse: quitar un link, cambiar una referencia o eliminar un campo de referencia los marca con `archivedAt`, y volver a crear un link archivado lo restaura.
 - La relación inversa se consulta sin duplicarla.
 - Un link no ejecuta nada: es solo asociación.
 - Las relaciones **estructurales** (Record → Collection con `collectionId`, Entry → Entry padre con `parentId`) van como columna con llave foránea real, no como link.
@@ -266,15 +299,19 @@ links (fromId, toId, fieldId?, note?, createdAt)
 
 ## 11. Captura desde el launcher
 
-**Estado:** Decidido
+**Estado:** Implementado en el servidor; falta el launcher
 
-- El launcher **elige el kind** al capturar: nota o tarea en la primera versión. El kind es definitivo; JEV solo agrega atributos (área, proyecto y otros).
+- **Una sola entrada de texto.** El launcher manda solo el texto. No hay bandeja que revisar ni selector de tipo.
+- `kind` es opcional en la API. Si llega, se respeta y no se pregunta a JEV; sirve al panel y a otras fuentes.
+- Sin `kind`, la Entry se guarda como nota y JEV responde la pregunta de destino (tarea o nota) junto con las demás. Si es tarea, el kind cambia en la misma fila, una sola vez, y se aplican sus atributos. Después es definitivo.
+- **En la duda, tarea.** El umbral inicial es 0.5: una tarea de más se ve y se archiva; una tarea guardada como nota se pierde de vista.
+- Las fechas de una captura sin kind se detectan después de conocer el destino, porque significan cosas distintas en una nota y en una tarea.
 - La respuesta es inmediata (recibo con id). La clasificación ocurre en segundo plano.
 - Funciona offline: el launcher guarda en una cola local y reenvía con la misma `submissionKey`.
 - **Compartir desde Android:** desde cualquier app (Drive, Photos, YouTube, un artículo), «Compartir → Wingman» crea una Entry con la URL.
-- Cada kind define su propio formulario de captura y puede requerir datos además del texto.
+- Los Records no se crean desde la entrada de texto, solo desde el formulario de su Collection: JEV no puede llenar sus campos.
 
-**Conclusión:** el kind lo elijo yo; JEV solo agrega atributos. El servidor ya cubre la captura (recibo inmediato, `submissionKey` y clasificación en segundo plano); falta el launcher.
+**Conclusión:** una sola entrada de texto; el kind lo elijo yo o, si no lo indico, JEV. No hay conversiones: lo mal clasificado se captura de nuevo y se archiva.
 
 ---
 
@@ -285,16 +322,22 @@ links (fromId, toId, fieldId?, note?, createdAt)
 La API es el puente entre el launcher y el sistema: solo expone endpoints útiles para el launcher y se orienta a recursos. Este esbozo es el punto de partida y evolucionará con el uso:
 
 ```text
-GET/POST  /api/entries                     captura y listado por filtros
-GET/PATCH /api/entries/{id}                detalle y edición
-GET       /api/tasks?view=now              lista corta priorizada
+GET/POST  /api/entries                     captura (kind opcional) y listado por filtros
+GET/PATCH /api/entries/{id}                detalle y corrección de atributos
+POST      /api/entries/{id}/archive | /restore
+GET       /api/tasks?view=now&place&context&minutes   lista corta priorizada según el momento
+GET       /api/places                      lugares conocidos que detecta el launcher
+GET       /api/agenda?from&to              tareas con fecha por día, hacia adelante (tema 24)
 POST      /api/tasks/{id}/finish | /reopen | /postpone | /skip
-GET/POST/DELETE /api/entries/{id}/links
+GET/POST/DELETE /api/entries/{id}/links    DELETE archiva el link
 GET       /api/journal?from&to
 GET       /api/search?q=
 GET       /api/notifications               avisos vigentes (tema 13)
-GET       /api/collections
+GET       /api/collections?projectId=&all=
 GET/POST  /api/collections/{id}/records
+PATCH     /api/records/{id}
+GET       /api/queries                     consultas guardadas (tema 22)
+POST      /api/queries/{id}/run
 ```
 
 El panel administrativo (tema 18) usa sus propias rutas internas.
@@ -314,10 +357,11 @@ El panel administrativo (tema 18) usa sus propias rutas internas.
 | **Recordatorios derivados** | Avisos inteligentes generados a partir de los datos (vencimientos cercanos, tareas olvidadas), que aparecen en `/api/notifications`. |
 | **Projects** | Importante para ordenar (tema 20). |
 | **Backup** | Por ahora, un comando simple en el README para generar el respaldo desde Railway, por ejemplo `pg_dump "$DATABASE_PUBLIC_URL" -Fc -f wingman.dump`. |
-| **Recurrencia** | No por ahora. |
+| **Recurrencia** | Tareas con regla de repetición (tema 21). |
+| **Consultas guardadas** | SQL con nombre, de solo lectura (tema 22). |
 | **Calendar** | Prioridad baja; se revisa cuando el sistema esté más sólido. |
 
-**Conclusión:** búsqueda, notificaciones pasivas, recordatorios derivados, Projects y backup por comando entran; recurrencia y Calendar esperan.
+**Conclusión:** búsqueda, notificaciones pasivas, recordatorios derivados, Projects, recurrencia, consultas guardadas y backup por comando entran; Calendar espera.
 
 ---
 
@@ -327,10 +371,13 @@ El panel administrativo (tema 18) usa sus propias rutas internas.
 
 Se usan solo si aportan y son confiables.
 
-- **Ahora:** probar `chrono-node` para detectar fechas en español («mañana a las 3», «el viernes») en el servidor y llenar `dueAt` o `plannedFor`.
+- **`chrono-node`** detecta en el servidor la primera fecha en español («mañana a las 3», «el viernes», «ayer») y llena `plannedFor`, `dueAt` u `occurredAt`. Es la excepción al principio 3: JEV solo elige entre opciones cerradas y no puede devolver una fecha. Las palabras de plazo («antes del», «hasta», «vence») convierten la fecha en vencimiento.
+- **Días sueltos con JEV.** `chrono-node` no detecta un día escrito solo («el 25», «antes del 5»), y un número tras un artículo también puede ser una cantidad. Por eso, si una tarea no tiene ninguna fecha, el código busca esos números como candidatos y JEV elige cuál es un día del mes, o ninguno (umbral 0.8). El día elegido es la próxima fecha con ese número desde la captura: vencimiento si van antes palabras de plazo, día planeado si no. En una prueba con 10 frases, JEV acertó las 6 fechas y descartó los números que eran cantidades; el único caso dudoso («revisar el 2 y el 14 cuál vuelo conviene») quedó bajo el umbral.
+- **Día de la semana con número:** `chrono-node` lee «el lunes 19» como el lunes a las 19:00, o ignora el número si sigue una hora («el lunes 19 a la 1 pm»). En una tarea, un número suelto justo después del día de la semana es el día del mes, y la hora, si la hay, se toma del texto que sigue.
+- Límite conocido: un mes suelto («en marzo») sigue sin detectarse.
 - **En espera:** ML Kit en el teléfono (extracción de entidades, traducción) y embeddings para búsqueda semántica con `pgvector`.
 
-**Conclusión:** solo `chrono-node` por ahora; el resto queda en espera.
+**Conclusión:** `chrono-node` para fechas; el resto queda en espera.
 
 ---
 
@@ -357,6 +404,7 @@ Una Collection también puede guardar configuración, así el sistema se usa a s
 - **`Settings`:** cada Record es un ajuste; `title` es la clave y `body` el valor (por ejemplo, `timezone` = `America/Lima`).
 - El código define qué claves existen, su valor por defecto y cómo se valida cada valor. Si una clave no existe o su valor es inválido, se usa el valor por defecto.
 - Los Records no tienen comportamiento propio: el sistema solo lee sus valores. Así se respeta la idea de que las Collections son almacenamiento.
+- **`Places`:** lugares conocidos para la lista «ahora» (tema 8). `title` es el nombre y `subtitle` la red wifi; los campos extra son contexto, área, latitud, longitud y radio en metros. El código ignora valores inválidos.
 - Se identifican por un id fijo creado en la migración, no por su nombre, y no se pueden archivar.
 
 ### Lluvia de ideas para después
@@ -376,7 +424,7 @@ No se guardan contraseñas, documentos de identidad ni datos sensibles.
 Se piensan cuando el sistema esté más sólido.
 
 - **Macropad en Windows:** la de mayor interés. Encaja como otra fuente de captura (`source = macropad`). Falta definir el puente y el flujo.
-- **Google Calendar:** solo lectura.
+- **Google Calendar:** lectura, y a futuro escritura en un calendario propio de Wingman: cada tarea con vencimiento u hora crearía un evento, derivado de las fechas ya guardadas, nunca de notas ni de texto libre. La precisión depende de las fechas detectadas, así que conviene empezar solo con las que tienen hora explícita o se corrigieron.
 - **Outlook:** leer y clasificar correos, sin enviar.
 - **Google Drive/Photos:** solo URLs, al compartir desde Android.
 - **Google Contactos:** descartado por ahora.
@@ -405,7 +453,7 @@ Se piensan cuando el sistema esté más sólido.
 Forma parte de la primera versión y tiene dos funciones:
 
 1. **Flujo del procesamiento:** cada captura, las preguntas enviadas a JEV con sus respuestas y probabilidades, los atributos asignados y su motivo, los errores y los reintentos. Se actualiza con refresco periódico.
-2. **Gestión de recursos:** Collections con sus definiciones y campos, Records (incluidos los `Settings`), Projects y preferencias de clasificación.
+2. **Gestión de recursos:** Collections con sus definiciones y campos, Records (incluidos los `Settings`), Projects, preferencias de clasificación y consultas guardadas. Desde el flujo también se corrigen el área, el proyecto y la repetición de una Entry.
 
 Decisiones técnicas:
 
@@ -444,8 +492,83 @@ Las Entries tienen una relación genérica consigo mismas: `parentId`, opcional,
 - **Kind `project` de Entry**, no Collection, porque tiene comportamiento: agrupa Entries y tiene cierre. Solo se usa para objetivos importantes: «pintar la casa», por ejemplo, no es un proyecto.
 - Se crean **solo desde el panel**, para simplificar el launcher.
 - Un proyecto puede durar años abierto. Se cierra con `finishedAt`.
-- Solo las Entries pertenecen a proyectos. Collections y Records no.
+- Una Collection puede pertenecer a un proyecto con `projectId`, opcional y con llave foránea. Así un negocio es un proyecto de larga duración con sus Entries y sus Collections. Los Records no guardan proyecto: usan el de su Collection.
+- Las Collections de un proyecto terminado o archivado dejan de aparecer en la lista principal, sin archivarse. Siguen visibles al filtrar por ese proyecto y en el panel.
 - El área de una Entry se clasifica por separado y no se hereda del proyecto, a diferencia de los Records con su Collection.
 - JEV elige el proyecto de cada Entry nueva entre los proyectos abiertos, o ninguno (`NULL`), y el resultado se guarda en `parentId` (tema 7). Las preferencias del tema 6 pueden orientarlo.
 
-**Conclusión:** `parentId` genérico entre Entries; los Projects son Entries de kind `project`, creadas desde el panel, que actúan como padre.
+**Conclusión:** `parentId` genérico entre Entries; los Projects son Entries de kind `project`, creadas desde el panel, que actúan como padre de Entries y agrupan Collections.
+
+---
+
+## 21. Recurrencia
+
+**Estado:** Implementado
+
+Una tarea puede repetirse. No hay un planificador: la siguiente se crea al terminar la actual.
+
+- La regla son tres columnas de la tarea, todas o ninguna: `repeatEvery` (cuántos), `repeatUnit` (`day`, `week`, `month` o `year`) y `repeatFrom` (`due`: cuenta desde la fecha de la tarea; `finished`: cuenta desde que se terminó). `previousId` apunta a la tarea de la que viene, con llave foránea y único.
+- **JEV propone la regla al capturar,** con dos preguntas en la misma llamada: el intervalo, entre opciones cerradas (diario, semanal, quincenal, mensual, trimestral, semestral, anual o ninguno), y el origen. El origen solo se lee si hay intervalo; si no supera su umbral, se usa `due` cuando la tarea tiene fecha y `finished` cuando no.
+- La regla no se envía al capturar. Se corrige o se quita con `PATCH /api/entries/{id}` (las tres columnas, o las tres en `null`), igual que el área; así también se fijan intervalos fuera de la lista, como cada 10 días.
+- Umbrales iniciales: 0.9 para el intervalo y 0.7 para el origen.
+- Al terminar una tarea con regla, en la misma transacción se crea la siguiente con sus atributos copiados y sin reclasificar. `previousId` evita duplicarla si se reabre y se termina otra vez.
+- `due`: la fecha siguiente es la anterior más el intervalo; si ya pasó, salta a la próxima que no esté en el pasado, y un vencimiento conserva su hora. `finished`: `plannedFor` es el día en que se terminó más el intervalo. Una tarea `due` sin ninguna fecha se comporta como `finished`.
+- La serie se detiene archivando la tarea abierta o quitándole la regla.
+- Siempre hay una sola instancia abierta, así que una regla equivocada produce como mucho una tarea de más.
+- Límites conocidos: un vencimiento el día 31 pasa al 28 en febrero y se queda en 28; no hay reglas por varios días de la semana ni por kilometraje. Un día suelto como «el 15» se fecha con JEV (tema 14); un mes suelto («en marzo») no, y la primera fecha se pone a mano.
+- **Hábitos:** si no deben reclamar nada, son una Collection `Habits` normal, sin comportamiento. Si deben reclamar, son tareas con regla.
+
+**Conclusión:** regla de repetición como hechos de la tarea, propuesta por JEV y corregible; la siguiente tarea nace al terminar la anterior.
+
+---
+
+## 22. Consultas guardadas
+
+**Estado:** Implementado
+
+Los cálculos y reportes no son comportamiento de una Collection: son consultas sobre los datos.
+
+- Tabla propia `queries (id, name, sql, createdAt, updatedAt, archivedAt)`, como `preferences`. No es una Collection porque tiene comportamiento: el sistema la ejecuta y tiene vista propia.
+- Una consulta es un `SELECT` con nombre. Se ejecuta como subconsulta, en una transacción de solo lectura que siempre se revierte, con límite de 5 segundos y 1000 filas, y devuelve columnas y filas.
+- Se crean y se prueban desde el panel, con un campo de SQL. Sin constructor visual y sin parámetros: el SQL usa fechas relativas.
+- El SQL lo escribo yo o lo redacta una IA externa; `definitions` de cada Collection explica qué significa cada columna.
+- El launcher puede listarlas y ejecutarlas; no pasan por la entrada de texto ni por JEV.
+
+**Conclusión:** consultas guardadas en tabla propia, de solo lectura, creadas desde el panel.
+
+---
+
+## 23. Ideas en espera
+
+**Estado:** Abierto
+
+Cada una entra solo cuando aparezca un caso real que la necesite y diga qué vista o comportamiento cambia.
+
+- **Lectura por IA:** un rol de Postgres de solo lectura para que una IA externa consulte los datos.
+- **Duplicados:** Postgres busca las tareas abiertas más parecidas y JEV elige si la nueva es igual a alguna o a ninguna, en la misma llamada.
+- **Collection sugerida:** JEV propone la Collection de lo que parece un Record. Los campos seguirían llenándose a mano.
+- **Más señales del momento:** el área acorde al horario (empleo en horario laboral, tema 8), la actividad del teléfono (en auto, solo llamadas), el Bluetooth del auto o los audífonos, y el tipo de comercio cercano con un servicio de mapas (por ejemplo, supermercado para las compras; pediría una pregunta nueva a JEV sobre el tipo de lugar de cada tarea). Un nivel de energía por tarea solo si hace falta.
+- **Limpieza de telemetría:** borrar eventos técnicos antiguos (`telemetry.events` crece con cada petición). No toca datos del usuario.
+- **Binarios** (`bytea`, en el mismo backup), **embeddings** para búsqueda semántica, **reportes HTML**, **reescritura de texto con LLM** (siempre aparte del original), **extracción de campos** para Records y **notas de más de 20 000 caracteres** (el límite está en el código, no en la base).
+
+---
+
+## 24. Agenda
+
+**Estado:** Implementado en el servidor (paso 1); falta el launcher
+
+Una cita futura («comida de negocios el lunes 7») se guarda como tarea con fecha. La lista «ahora» solo la muestra ese día; la agenda muestra lo que viene.
+
+1. **Vista de agenda, sin tipo nuevo.** `GET /api/agenda?from&to` devuelve, agrupadas por día local, las tareas abiertas con fecha en el rango. Es el diario (tema 4) mirando hacia adelante.
+   - Una tarea va en su día planeado, o si no tiene, en su día de vencimiento.
+   - Cada una trae `at` (su hora, si la tiene; un vencimiento a las 23:59 no cuenta como hora), `importance`, `area`, `parentId` y si se repite.
+   - Dentro del día, primero las que tienen hora, por hora; después por importancia.
+   - **Evento o tarea se distingue por la hora, no por el tipo.** Lo que tiene hora exacta (`at`) es un compromiso en el tiempo y es lo que una vista de calendario debe destacar. Lo que solo tiene día (planeado, o un vencimiento a las 23:59) es una tarea con fecha: la agenda lo trae para que el launcher decida si lo muestra compacto o no lo muestra, pero nunca va a un calendario externo.
+   - **En el launcher:** una cabecera pequeña en el home con hoy y mañana, o una sola tarjeta con lo más importante: el primer elemento con hora de hoy, o de mañana si hoy no hay nada. No hace falta otra ruta.
+2. **Kind `event`, si hace falta.** Una cita no se «termina» como una tarea y necesita hora de inicio y aviso previo. Se agregaría como kind con `startsAt` (y `endsAt` opcional), una opción más en la pregunta de destino («algo que ocurre en un momento dado, como una cita o una reunión»), aparición en la agenda y un aviso antes de empezar. Después de su hora pasa solo al diario, sin marcarlo.
+
+Criterio para dar el paso 2: que las citas guardadas como tareas estorben en la lista «ahora» o que haga falta el aviso previo. La escritura en Google Calendar (tema 16) se apoyaría en esta misma agenda y solo con elementos que tengan hora, para no llenar el calendario.
+
+**Pantalla de inicio del launcher (por debatir antes de implementar):** tres superficies, cada una con un solo papel. Arriba, la mini agenda: los compromisos con hora de hoy y mañana. Una tarjeta de avisos silenciosa con `GET /api/notifications` (vencimientos, tareas olvidadas, fallos de clasificación), sin push, sonido ni vibración, visible solo en la pantalla de inicio. Y la lista «ahora» con pocas tareas para el momento (tema 8). Ninguna repite lo de otra.
+
+**Conclusión:** vista de agenda calculada, sin tipo nuevo; el kind `event` solo si el uso lo pide.

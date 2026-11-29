@@ -58,6 +58,8 @@ export type Catalog = {
   fieldTypes: string[];
   recordColumns: string[];
   readOnlyColumns: string[];
+  repeatUnits: string[];
+  repeatOrigins: string[];
   settings: Record<
     string,
     { default: string | number; description: string; options: string[] | false }
@@ -68,7 +70,6 @@ export type Entry = {
   kind: string;
   title: string;
   text: string;
-  editedText: string | null;
   area: string | null;
   parentId: string | null;
   finishedAt: string | null;
@@ -87,6 +88,10 @@ export type Collection = {
   id: string;
   name: string;
   area: string | null;
+  projectId: string | null;
+  projectTitle: string | null;
+  /** Its project is finished or archived, so the launcher no longer lists it. */
+  projectClosed: boolean;
   definitions: Record<string, string>;
   fields: Field[];
   visible: string[];

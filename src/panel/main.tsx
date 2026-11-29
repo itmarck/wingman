@@ -3,13 +3,14 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { type Catalog, useData } from './api';
 import { Flow } from './flow';
+import { Queries } from './queries';
 import { Collections, EntryForm, Preferences, Projects, Settings } from './resources';
 import { Feedback, Loading } from './ui';
 import '@fontsource-variable/geist';
 import './theme.css';
 import './styles.css';
 
-const tabs = ['Flow', 'Projects', 'Collections', 'Preferences', 'Settings'] as const;
+const tabs = ['Flow', 'Projects', 'Collections', 'Queries', 'Preferences', 'Settings'] as const;
 
 /** The open tab lives in the `tab` query param, so a reload keeps it. */
 function initialTab(): string {
@@ -41,13 +42,16 @@ function Panel() {
             ))}
           </Tabs.List>
           <Tabs.Content value="Flow">
-            <Flow />
+            <Flow catalog={catalog} />
           </Tabs.Content>
           <Tabs.Content value="Projects">
             <Projects catalog={catalog} />
           </Tabs.Content>
           <Tabs.Content value="Collections">
             <Collections catalog={catalog} />
+          </Tabs.Content>
+          <Tabs.Content value="Queries">
+            <Queries />
           </Tabs.Content>
           <Tabs.Content value="Preferences">
             <Preferences catalog={catalog} />

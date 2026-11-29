@@ -7,14 +7,18 @@ import {
 } from '../platform/storage.js';
 import { idSchema, type LinkInput, linkSchema, Problem, validate } from './model.js';
 
-/** Insert one association after validating both ends exist; links never execute anything. */
+/**
+ * Insert one association after validating both ends exist; links never execute anything.
+ * Creating an archived link again restores it.
+ */
 export async function insertLink(tx: Transaction, input: LinkInput) {
   if (input.fromId === input.toId) throw new Problem(400, 'Cannot link an item to itself');
   const from = await entity(tx, input.fromId);
   const to = await entity(tx, input.toId);
   const structural = await tx.query(
     `SELECT 1 FROM records WHERE id=$1 AND "collectionId"=$2
-    UNION ALL SELECT 1 FROM entries WHERE (id=$1 AND "parentId"=$2) OR (id=$2 AND "parentId"=$1)`,
+    UNION ALL SELECT 1 FROM entries WHERE (id=$1 AND "parentId"=$2) OR (id=$2 AND "parentId"=$1)
+    UNION ALL SELECT 1 FROM collections WHERE (id=$1 AND "projectId"=$2) OR (id=$2 AND "projectId"=$1)`,
     [input.fromId, input.toId],
   );
   if (structural.rowCount) throw new Problem(409, 'Structural relationships are not links');
@@ -23,7 +27,7 @@ export async function insertLink(tx: Transaction, input: LinkInput) {
   return (
     await tx.query(
       `INSERT INTO links ("fromId","toId","fieldId",note) VALUES ($1,$2,$3,$4)
-      ON CONFLICT ("fromId","toId","fieldId") DO UPDATE SET note=excluded.note RETURNING *`,
+      ON CONFLICT ("fromId","toId","fieldId") DO UPDATE SET note=excluded.note, "archivedAt"=NULL RETURNING *`,
       [input.fromId, input.toId, input.fieldId ?? null, input.note ?? null],
     )
   ).rows[0];
@@ -36,12 +40,12 @@ export async function saveLink(db: Database, fromId: string, input: Omit<LinkInp
   return transaction(db, (tx) => insertLink(tx, { ...input, fromId }));
 }
 
-/** Remove one association in either direction. */
+/** Archive one association in either direction; links are never deleted. */
 export async function removeLink(db: Database, id: string, otherId: string) {
   validate(idSchema, id);
   validate(idSchema, otherId);
   const result = await db.query(
-    `DELETE FROM links WHERE "fieldId" IS NULL AND
+    `UPDATE links SET "archivedAt"=now() WHERE "fieldId" IS NULL AND "archivedAt" IS NULL AND
     (("fromId"=$1 AND "toId"=$2) OR ("fromId"=$2 AND "toId"=$1))`,
     [id, otherId],
   );
@@ -58,7 +62,7 @@ export async function listLinks(db: Database, id: string) {
       SELECT l.*, CASE WHEN l."fromId"=$1 THEN 'outgoing' ELSE 'incoming' END AS direction,
         o.id AS "otherId", o.title AS "otherTitle", o.type AS "otherType"
       FROM links l JOIN e o ON o.id = CASE WHEN l."fromId"=$1 THEN l."toId" ELSE l."fromId" END
-      WHERE l."fromId"=$1 OR l."toId"=$1 ORDER BY l."createdAt"`,
+      WHERE (l."fromId"=$1 OR l."toId"=$1) AND l."archivedAt" IS NULL ORDER BY l."createdAt"`,
       [id],
     )
   ).rows;

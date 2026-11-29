@@ -1,4 +1,12 @@
-import { type Area, areas, contexts, type Entry, type Kind } from './model.js';
+import {
+  type Area,
+  areas,
+  contexts,
+  type Entry,
+  type Kind,
+  type RepeatOrigin,
+  type RepeatUnit,
+} from './model.js';
 
 /** A question in JEV's request format. */
 export type JevQuestion =
@@ -11,8 +19,40 @@ export type JevAnswer =
   | { type: 'score'; score: number; confidence: number; probabilities: Record<string, number> }
   | { type: 'noul'; noul: number };
 export type Attributes = Partial<
-  Pick<Entry, 'area' | 'parentId' | 'context' | 'effort' | 'importance'>
->;
+  Pick<Entry, 'kind' | 'area' | 'parentId' | 'context' | 'effort' | 'importance' | 'repeatFrom'>
+> & {
+  /** The closed interval JEV chose; repeatOf turns it into the rule. */
+  repeatInterval?: keyof typeof intervals;
+  /** The day of the month the task is for, chosen among the days written alone in the text. */
+  dayOfMonth?: number;
+};
+/** The closed repetition intervals JEV chooses from, as rule values. */
+export const intervals = Object.freeze({
+  daily: { every: 1, unit: 'day' },
+  weekly: { every: 1, unit: 'week' },
+  biweekly: { every: 2, unit: 'week' },
+  monthly: { every: 1, unit: 'month' },
+  quarterly: { every: 3, unit: 'month' },
+  semiannual: { every: 6, unit: 'month' },
+  yearly: { every: 1, unit: 'year' },
+} satisfies Record<string, { every: number; unit: RepeatUnit }>);
+
+/**
+ * The repetition rule from JEV's answers. Without a confident origin, a task with a date
+ * counts from it and a task without one counts from when it is finished.
+ */
+export function repeatOf(
+  attributes: Attributes,
+  dated: boolean,
+): { repeatEvery: number; repeatUnit: RepeatUnit; repeatFrom: RepeatOrigin } | undefined {
+  if (!attributes.repeatInterval) return undefined;
+  const { every, unit } = intervals[attributes.repeatInterval];
+  return {
+    repeatEvery: every,
+    repeatUnit: unit,
+    repeatFrom: attributes.repeatFrom ?? (dated ? 'due' : 'finished'),
+  };
+}
 /** One answer as applied (or not) to an attribute, kept as the reason shown in the panel. */
 export type AppliedAnswer = {
   attribute: keyof Attributes;
@@ -38,6 +78,23 @@ const choice = (answer: JevAnswer) => (answer.type === 'choice' ? answer.choice 
 
 /** Fixed question catalog; thresholds are provisional until measured with real examples. */
 export const catalog: Record<string, Definition> = {
+  // Only asked when the capture came without a kind. When in doubt, task: an extra task is
+  // seen and archived, while a task kept as a note drops out of sight.
+  destination: {
+    kinds: ['note', 'task'],
+    attribute: 'kind',
+    threshold: 0,
+    question: {
+      type: 'choice',
+      instructions: `Is \`text\` something the user still has to do, or something to keep? ${dataOnly} ${preferences}`,
+      criteria: {
+        task: 'A concrete action the user intends or needs to do in the future, even if written tersely, as a reminder or without a verb.',
+        note: 'Information, an idea, a reflection, a fact, a preference, or something that already happened. Nothing is pending.',
+      },
+    },
+    value: (answer) =>
+      answer.type === 'choice' && (answer.probabilities.task ?? 0) >= 0.5 ? 'task' : 'note',
+  },
   area: {
     kinds: ['note', 'task'],
     attribute: 'area',
@@ -82,16 +139,85 @@ export const catalog: Record<string, Definition> = {
     },
     value: level,
   },
+  interval: {
+    kinds: ['task'],
+    attribute: 'repeatInterval',
+    threshold: 0.9,
+    question: {
+      type: 'choice',
+      instructions: `How often does \`text\` say this task must be repeated? Choose none unless the text explicitly states a frequency for the task itself. ${dataOnly} ${preferences}`,
+      criteria: {
+        daily: 'Every day.',
+        weekly: 'Every week or on a named weekday every week.',
+        biweekly: 'Every two weeks.',
+        monthly: 'Every month or on a day of each month.',
+        quarterly: 'Every three months.',
+        semiannual: 'Every six months.',
+        yearly: 'Every year.',
+        none: 'No explicit repetition, or a frequency not listed.',
+      },
+    },
+    value: (answer) =>
+      answer.type === 'choice' && answer.choice !== 'none' ? answer.choice : null,
+  },
+  // Only read when there is an interval; for a task that does not repeat the answer is noise.
+  anchor: {
+    kinds: ['task'],
+    attribute: 'repeatFrom',
+    threshold: 0.7,
+    question: {
+      type: 'choice',
+      instructions: `If this task repeats, what does the next occurrence count from? ${dataOnly} ${preferences}`,
+      criteria: {
+        calendar:
+          'A fixed calendar date or weekday, regardless of when it was last done (bills, rent, deadlines).',
+        completion: 'The moment it was last done (cleaning, haircuts, maintenance, checkups).',
+        none: 'The task does not repeat.',
+      },
+    },
+    value: (answer) =>
+      answer.type !== 'choice'
+        ? null
+        : (({ calendar: 'due', completion: 'finished' } as Record<string, string>)[answer.choice] ??
+          null),
+  },
 };
 
 const noProject = 'none';
 export type OpenProject = { id: string; title: string; text: string };
 
-/** Questions for one Entry; the project question only exists when projects are open. */
-export function buildQuestions(kind: Kind, projects: OpenProject[]) {
+/**
+ * Questions for one Entry; the project question only exists when projects are open. An
+ * undecided capture (no kind chosen) also gets the destination and every task question.
+ */
+export function buildQuestions(
+  kind: Kind,
+  projects: OpenProject[],
+  undecided = false,
+  /** Days of the month written alone in the text, when no full date was found. */
+  days: number[] = [],
+) {
   const definitions: Record<string, Definition> = Object.fromEntries(
-    Object.entries(catalog).filter(([, definition]) => definition.kinds.includes(kind)),
+    Object.entries(catalog).filter(([id, definition]) =>
+      undecided ? kind !== 'project' : id !== 'destination' && definition.kinds.includes(kind),
+    ),
   );
+  if (days.length && (kind === 'task' || undecided))
+    definitions.day = {
+      kinds: ['task'],
+      attribute: 'dayOfMonth',
+      threshold: 0.8,
+      question: {
+        type: 'choice',
+        instructions: `Is one of these numbers in \`text\` the day of the month this task is for or due? Choose a number only if it is a calendar day, not an amount, a price, a quantity, a count or a code. ${dataOnly} ${preferences}`,
+        criteria: {
+          ...Object.fromEntries(days.map((day) => [String(day), `Day ${day} of a month.`])),
+          none: 'None of these numbers is a calendar day.',
+        },
+      },
+      value: (answer) =>
+        answer.type === 'choice' && answer.choice !== 'none' ? Number(answer.choice) : null,
+    };
   if (projects.length && kind !== 'project') {
     const keys = new Map<string, string>();
     for (const project of projects) {
@@ -130,7 +256,10 @@ export function questionsOf(definitions: Record<string, Definition>) {
   return Object.fromEntries(Object.entries(definitions).map(([id, d]) => [id, d.question]));
 }
 
-/** Apply thresholds: below them an attribute stays NULL, except area, which is always set. */
+/**
+ * Apply thresholds: below them an attribute stays NULL, except area, which is always set.
+ * When the destination is a note, the answers to task-only questions are not applied.
+ */
 export function interpret(
   definitions: Record<string, Definition>,
   answers: Record<string, JevAnswer>,
@@ -151,6 +280,16 @@ export function interpret(
       threshold: definition.threshold,
       answer,
     };
+  }
+  if (definitions.destination && attributes.kind !== 'task')
+    for (const [id, definition] of Object.entries(definitions))
+      if (!definition.kinds.includes('note')) {
+        delete attributes[definition.attribute];
+        applied[id].applied = false;
+      }
+  if (definitions.anchor && !attributes.repeatInterval) {
+    delete attributes.repeatFrom;
+    applied.anchor.applied = false;
   }
   if (attributes.area && !Object.hasOwn(areas, attributes.area as Area))
     throw new Error('Invalid area');
