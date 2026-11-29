@@ -8,6 +8,7 @@ Personal log: Entries (note, task, project), Collections/Records, links and pass
 - `src/platform/`: PostgreSQL, JEV, authentication, HTTP and runtime adapters.
 - `src/main.ts`: process entry point; `src/tsconfig.build.json`: app build config.
 - `src/panel/`: administrative panel (React, Radix UI, Vite), served statically by the same server.
+- `clients/`: external clients of the API whose code lives here (e.g. `station/`, PhoneBox widgets pasted by hand). Not built or served by the server; each uses its own token source.
 - `migrations/`: versioned, append-only changes after the replacement initial schema.
 - `temp/`: never modify unless explicitly requested.
 

@@ -22,3 +22,6 @@ Thumbs.db
 
 # Claude
 .claude/
+
+# Station widgets with the token filled in
+clients/*/*.local.html

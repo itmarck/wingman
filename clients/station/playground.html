@@ -1,0 +1,115 @@
+<!--
+  Playground del widget Custom HTML en línea de PhoneBox (estación).
+  Muestra qué puede hacer un widget sin modificar PhoneBox: datos de window.phonebox, cambiar de página,
+  ejecutar atajos, red hacia Wingman, sonido, vibración, almacenamiento y pantalla.
+  Reemplazar __STATION_TOKEN__ por el token station (STATION_TOKEN en .env). Usarlo en un widget grande.
+-->
+<style>
+  body { padding: 10px; box-sizing: border-box; overflow: auto !important; font-size: 13px; }
+  h3 { margin: 12px 0 4px; font-size: 13px; opacity: .7; text-transform: uppercase; letter-spacing: .05em; }
+  button, input { font: inherit; color: inherit; background: rgba(255,255,255,.1); border: 0; border-radius: 8px; padding: 6px 10px; margin: 2px; }
+  pre { margin: 4px 0; padding: 6px; background: rgba(0,0,0,.3); border-radius: 6px; max-height: 120px; overflow: auto; white-space: pre-wrap; word-break: break-all; font-size: 11px; }
+  .ok { color: #4ade80; } .bad { color: #f87171; }
+</style>
+
+<h3>Entorno</h3>
+<pre id="env"></pre>
+
+<h3>Datos de PhoneBox (phonebox.on)</h3>
+<div id="kinds"></div>
+<pre id="data">Esperando datos…</pre>
+
+<h3>Navegación y atajos</h3>
+<input id="page" placeholder="id o número de página" size="14"><button onclick="phonebox.goto(page.value)">goto</button>
+<button onclick="phonebox.goto('next')">next</button><button onclick="phonebox.goto('prev')">prev</button><br>
+<input id="shortcut" placeholder="id de atajo" size="14"><input id="value" placeholder="número (opcional)" size="10">
+<button onclick="value.value === '' ? phonebox.run(shortcut.value) : phonebox.run(shortcut.value, Number(value.value))">run</button>
+
+<h3>Red hacia Wingman</h3>
+<button onclick="call('/health', false)">health (sin token)</button>
+<button onclick="call('/tasks?view=now', true)">tasks now</button>
+<button onclick="call('/notifications', true)">notifications</button>
+<button onclick="call('/search?q=a', true)">search</button>
+<pre id="net">—</pre>
+
+<h3>Sonido y vibración</h3>
+<button onclick="beep()">WebAudio beep</button>
+<button onclick="audioTag()">&lt;audio&gt;</button>
+<button onclick="vibrate()">navigator.vibrate</button>
+<button onclick="speak()">speechSynthesis</button>
+<button onclick="setTimeout(beep, 3000)">beep en 3 s (sin toque)</button>
+<pre id="sound">—</pre>
+
+<h3>Almacenamiento y APIs</h3>
+<pre id="apis"></pre>
+
+<script>
+  const API = 'https://wingman.itmarck.com/api';
+  const TOKEN = '__STATION_TOKEN__';
+  const log = (el, text, ok) => { el.textContent = text; el.className = ok === undefined ? '' : ok ? 'ok' : 'bad'; };
+  const tryIt = (fn) => { try { return String(fn()); } catch (e) { return 'error: ' + e.name; } };
+
+  log(env, [
+    'origin: ' + location.origin + ' · ' + innerWidth + '×' + innerHeight + ' @' + devicePixelRatio,
+    'ua: ' + navigator.userAgent,
+    'idioma: ' + navigator.language + ' · zona: ' + Intl.DateTimeFormat().resolvedOptions().timeZone,
+    'online: ' + navigator.onLine + ' · visible: ' + document.visibilityState,
+  ].join('\n'));
+
+  ['state', 'push', 'weather', 'work', 'quotas'].forEach((kind) => {
+    const b = document.createElement('button');
+    b.textContent = kind + ' (0)';
+    let count = 0;
+    phonebox.on(kind, (v) => { b.textContent = kind + ' (' + ++count + ')'; b.last = v; });
+    b.onclick = () => log(data, JSON.stringify(b.last ?? null, null, 1).slice(0, 4000));
+    kinds.append(b);
+  });
+
+  async function call(path, auth) {
+    const started = performance.now();
+    try {
+      const r = await fetch(API + path, { headers: auth ? { Authorization: 'Bearer ' + TOKEN } : {} });
+      const body = await r.text();
+      log(net, r.status + ' en ' + Math.round(performance.now() - started) + ' ms\n' + body.slice(0, 1500), r.ok);
+    } catch (e) {
+      log(net, 'falló: ' + e.message + ' (¿CORS desplegado? ¿red?)', false);
+    }
+  }
+
+  let ctx;
+  function beep() {
+    try {
+      ctx = ctx || new AudioContext();
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 880; g.gain.setValueAtTime(0.2, ctx.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
+      o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.4);
+      log(sound, 'AudioContext: ' + ctx.state, ctx.state === 'running');
+    } catch (e) { log(sound, 'AudioContext: ' + e.name, false); }
+  }
+  function audioTag() {
+    // A tiny generated WAV, so nothing is fetched.
+    const rate = 8000, n = rate / 4, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+    const s = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    s(0, 'RIFF'); v.setUint32(4, 36 + n, true); s(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); s(36, 'data'); v.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) v.setUint8(44 + i, 128 + 60 * Math.sin(i / rate * 2 * Math.PI * 660));
+    new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }))).play()
+      .then(() => log(sound, '<audio>: reproducido', true), (e) => log(sound, '<audio>: ' + e.name, false));
+  }
+  function vibrate() { log(sound, 'vibrate: ' + tryIt(() => navigator.vibrate ? navigator.vibrate(200) : 'no existe')); }
+  function speak() {
+    if (!window.speechSynthesis) return log(sound, 'speechSynthesis: no existe', false);
+    speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance('Hola desde Wingman'), { lang: 'es' }));
+    log(sound, 'speechSynthesis: enviado (voces: ' + speechSynthesis.getVoices().length + ')');
+  }
+
+  log(apis, [
+    'localStorage: ' + tryIt(() => (localStorage.setItem('t', '1'), 'ok')),
+    'sessionStorage: ' + tryIt(() => (sessionStorage.setItem('t', '1'), 'ok')),
+    'indexedDB: ' + tryIt(() => (indexedDB ? 'existe' : 'no')),
+    'cookies: ' + tryIt(() => ((document.cookie = 't=1'), document.cookie || 'vacío')),
+    'Notification: ' + tryIt(() => (window.Notification ? Notification.permission : 'no existe')),
+    'wakeLock: ' + ('wakeLock' in navigator) + ' · serviceWorker: ' + ('serviceWorker' in navigator),
+    'EventSource: ' + (typeof EventSource) + ' · WebSocket: ' + (typeof WebSocket),
+  ].join('\n'));
+</script>

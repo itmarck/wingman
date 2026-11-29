@@ -1,0 +1,59 @@
+<!--
+  Wingman · Tareas (widget Custom HTML en línea de PhoneBox para la estación).
+  Pegar en: configuración del agente (http://127.0.0.1:8765) › widget Custom HTML › HTML.
+  Reemplazar __STATION_TOKEN__ por el token station (STATION_TOKEN en .env). Solo lectura.
+-->
+<style>
+  body { padding: 12px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; opacity: .7; }
+  ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+  li { padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,.06); }
+  .title { font-size: 16px; line-height: 1.25; }
+  .meta { font-size: 12px; opacity: .6; margin-top: 2px; }
+  .late .meta { color: #f87171; opacity: 1; }
+  .empty, .error { opacity: .6; font-size: 14px; }
+  .error { color: #fbbf24; }
+</style>
+<header><b>Tareas</b><span id="at"></span></header>
+<ul id="list"></ul>
+<div id="notice" class="empty">Cargando…</div>
+<script>
+  const API = 'https://wingman.itmarck.com/api';
+  const TOKEN = '__STATION_TOKEN__';
+  const EVERY = 60_000;
+
+  const day = (iso) => new Date(iso).toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short' });
+  const time = (iso) => new Date(iso).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
+
+  function item(task) {
+    const li = document.createElement('li');
+    const meta = [];
+    if (task.dueAt) meta.push('Vence ' + day(task.dueAt) + ' ' + time(task.dueAt));
+    else if (task.plannedFor) meta.push('Para ' + day(task.plannedFor));
+    if (task.area) meta.push(task.area);
+    if (task.dueAt && new Date(task.dueAt) < new Date()) li.className = 'late';
+    li.innerHTML = '<div class="title"></div><div class="meta"></div>';
+    li.firstChild.textContent = task.title;
+    li.lastChild.textContent = meta.join(' · ');
+    return li;
+  }
+
+  async function load() {
+    try {
+      const response = await fetch(API + '/tasks?view=now', { headers: { Authorization: 'Bearer ' + TOKEN } });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const tasks = await response.json();
+      list.replaceChildren(...tasks.map(item));
+      notice.className = 'empty';
+      notice.textContent = tasks.length ? '' : 'Nada pendiente.';
+      at.textContent = time(new Date().toISOString());
+    } catch (error) {
+      // Keep the last list on screen; only say it is stale.
+      notice.className = 'error';
+      notice.textContent = 'Sin conexión con Wingman (' + error.message + ')';
+    }
+  }
+
+  load();
+  setInterval(load, EVERY);
+</script>
